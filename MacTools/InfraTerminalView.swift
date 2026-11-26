@@ -11,6 +11,8 @@ import WebKit
     let title: String
     let executable: String
     let arguments: [String]
+    let environment: [String: String]
+    var onExit: (() -> Void)?
     @Published private(set) var status = "Verbindung wird vorbereitet …"
     @Published private(set) var running = false
     private var process: TerminalProcess?
@@ -21,7 +23,13 @@ import WebKit
     private var closed = false
     var terminalReady = false
     var isSelected = false
-    init(title: String, executable: String = "/usr/bin/ssh", arguments: [String]) { self.title = title; self.executable = executable; self.arguments = arguments }
+    init(title: String, executable: String = "/usr/bin/ssh", arguments: [String],
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.title = title
+        self.executable = executable
+        self.arguments = arguments
+        self.environment = environment
+    }
     func view() -> TerminalWebView {
         if let web { return web }
         let controller = WKUserContentController(), bridge = TerminalBridge(session: self)
@@ -39,17 +47,17 @@ import WebKit
     func start(columns: UInt16, rows: UInt16) {
         guard !started, !closed else { return }; started = true; terminalReady = true
         do {
-            process = try TerminalProcess(executable: executable, arguments: arguments, columns: columns, rows: rows, output: { [weak self] data, ack in
+            process = try TerminalProcess(executable: executable, arguments: arguments, environment: environment, columns: columns, rows: rows, output: { [weak self] data, ack in
                 Task { @MainActor in
                     guard let self, !self.closed, let web = self.web else { ack(); return }
                     self.acknowledge = ack
                     let encoded = data.base64EncodedString()
                     web.evaluateJavaScript("window.terminalReceive('\(encoded)')") { [weak self] _, error in if error != nil { self?.acknowledge?(); self?.acknowledge = nil } }
                 }
-            }, exit: { [weak self] code in Task { @MainActor in self?.running = false; self?.status = "Sitzung beendet · Exit \(code)" } })
+            }, exit: { [weak self] code in Task { @MainActor in self?.running = false; self?.status = "Sitzung beendet · Exit \(code)"; self?.onExit?() } })
             running = true; status = "SSH geöffnet · Anmeldung und Shell im Terminal"
             focus()
-        } catch { status = "Start fehlgeschlagen: " + error.localizedDescription }
+        } catch { status = "Start fehlgeschlagen: " + error.localizedDescription; onExit?() }
     }
     func receive(_ body: [String:Any]) {
         guard !closed, let type = body["type"] as? String else { return }
@@ -68,6 +76,10 @@ import WebKit
         web.window?.makeFirstResponder(web)
         web.evaluateJavaScript("window.terminalFocus()", completionHandler: nil)
     }
+    func scrollHistory(_ direction: Int) {
+        web?.evaluateJavaScript("window.terminalScrollHistory(\(direction))", completionHandler: nil)
+    }
+
     func close() {
         guard !closed else { return }; closed = true
         acknowledge?(); acknowledge = nil; process?.stop(); process = nil
@@ -136,7 +148,7 @@ import WebKit
     func stop() { sessions.forEach { $0.close() }; sessions = []; selectedID = nil }
 }
 
-private struct TerminalSurface: NSViewRepresentable {
+struct TerminalSurface: NSViewRepresentable {
     @ObservedObject var session: InfraTerminalSession
     let selected: Bool
     final class Coordinator { var selected = false }

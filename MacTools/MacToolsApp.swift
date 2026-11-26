@@ -20,6 +20,7 @@ struct MacToolsApp: App {
                 Button("MacTools öffnen") { appDelegate.presentMainWindow() }
                     .keyboardShortcut("o")
                 Button("Alle Werkzeuge") { appDelegate.presentMainWindow(section: .tools) }
+                Button("Remote-Computer öffnen") { appDelegate.presentMainWindow(section: .remoteComputer) }
                 Button("Container öffnen") { appDelegate.presentMainWindow(section: .containers) }
                 Button("Disk & Sicherheit öffnen") { appDelegate.presentMainWindow(section: .disk) }
                     .keyboardShortcut("d")

@@ -47,6 +47,12 @@ Dateien werden nicht hochgeladen oder automatisch gelöscht. Dies ist kein Echtz
 
 ## Weitere Tools
 
+**Remote-Computer.** Unter **Alle Werkzeuge → Remote-Computer** lassen sich mehrere Clients mit SSH-Alias oder SSH-Ziel speichern. **Shell öffnen** startet das Terminal. Für **Bildschirm öffnen** den VNC-Zugriff im Client aktivieren und den Port des VNC-Dienstes auf dem SSH-Server angeben. SSH- und VNC-Passwörter können getrennt im macOS-Schlüsselbund gespeichert werden. Touch ID öffnet sich bei der nächsten Passwortanmeldung automatisch. Eine Bestätigung kann beide Passwörter derselben Verbindung freigeben.
+
+Der Bildschirm lässt sich in MacTools, in einem verschiebbaren Fenster und im randlosen Vollbild mit Maus und Tastatur bedienen. Für den physischen Linux-Bildschirm muss ein VNC-Dienst die laufende lokale Sitzung teilen, etwa TigerVNC `X0tigervnc` für Xorg. Der Dienst lauscht auf dem Server nur auf Loopback, erreichbar über OpenSSH-Portweiterleitung.
+
+**Zwischenablage.** Mit `⌘V` überträgt MacTools die lokale Zwischenablage und löst Einfügen auf dem Server aus. `⌘C` löst dort Kopieren aus und holt das Ergebnis. Für Bilder und weitere MIME-Formate muss der [Linux-Helfer](Tools/RemoteComputer/README.md) installiert sein. Er läuft bei Bedarf im SSH-Konto, das auch die Xfce-Sitzung besitzt. Pro Transfer sind bis zu 16 MiB eingefügter Nutzdaten möglich. Kopierte lokale Dateipfade erfordern eine Dateiübertragung.
+
 **Apps:** Installierte Anwendungen mit zugehörigen Daten anzeigen und ausgewählte Bestandteile in den Papierkorb verschieben. Exakte Bundle-ID-Zuordnung, Hinweis auf Namenszuordnungen, Schutz gemeinsamer Daten und Sperre gegen Selbst-Deinstallation.
 
 **Live-Hintergrund:** Videos importieren, auswählen, zufällig wechseln, pausieren und fortsetzen. Darstellung einpassen oder füllen. Enthält ein installierbares macOS-Bildschirmschoner-Modul für das ausgewählte Video; Passwortabfrage und Sperrverhalten verwaltet macOS.

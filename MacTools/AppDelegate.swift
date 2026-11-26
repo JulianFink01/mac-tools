@@ -121,9 +121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if !CodexQueueRepository.shared.hasLocalWork {
-            guard InfraTerminalStore.shared.sessions.contains(where: { $0.running }) else { return .terminateNow }
-            let alert = NSAlert(); alert.messageText = "SSH-Sitzungen sind noch geöffnet"
-            alert.informativeText = "Beim Beenden werden die Terminal-Verbindungen und ihre laufenden Programme geschlossen."
+            let infraShells = InfraTerminalStore.shared.sessions.contains { $0.running }
+            let remote = RemoteComputerStore.shared.connections.contains { $0.active }
+            guard infraShells || remote else { return .terminateNow }
+            let alert = NSAlert(); alert.messageText = "Remote-Verbindungen sind noch geöffnet"
+            alert.informativeText = "Beim Beenden werden Shells und Bildschirmverbindungen getrennt. Laufende Shell-Programme können beendet werden."
             alert.addButton(withTitle: "Weiterlaufen lassen"); alert.addButton(withTitle: "Sitzungen schließen und beenden")
             return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
         }
@@ -139,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         PrivateMCPStore.shared.stop()
         InfraTerminalStore.shared.stop()
+        RemoteComputerStore.shared.stop()
         menuBarController?.shutdown(); monitorWidgets?.shutdown()
         NowPlayingStore.shared.stop()
         ContainerStore.shared.stop()

@@ -7,6 +7,7 @@ final class ToolNavigation: ObservableObject {
         case containers = "Container"
         case mcp = "MacTools MCP"
         case infrapilot = "InfraPilot"
+        case remoteComputer = "Remote-Computer"
         case alphaTrader = "AlphaTrader"
         case codexLimit = "Codex-Limit"
         case disk = "Disk & Sicherheit"
@@ -17,7 +18,7 @@ final class ToolNavigation: ObservableObject {
         case windows = "Fenster vorn halten"
         case codex = "Codex-Chats"
         case settings = "Einstellungen"
-        static var pinnable: [Section] { [.codex, .processes, .codexLimit, .mcp, .monitoring, .disk, .containers, .apps, .wallpaper, .windows] + (PrivateMCPAccess.enabled ? [.infrapilot, .alphaTrader] : []) }
+        static var pinnable: [Section] { [.codex, .processes, .codexLimit, .mcp, .monitoring, .disk, .containers, .apps, .wallpaper, .windows, .remoteComputer] + (PrivateMCPAccess.enabled ? [.infrapilot, .alphaTrader] : []) }
         var id: String { rawValue }
         var icon: String {
             switch self {
@@ -25,6 +26,7 @@ final class ToolNavigation: ObservableObject {
             case .containers: return "shippingbox"
             case .mcp: return "point.3.connected.trianglepath.dotted"
             case .infrapilot: return "server.rack"
+            case .remoteComputer: return "desktopcomputer"
             case .alphaTrader: return "chart.line.uptrend.xyaxis"
             case .codexLimit: return "gauge.with.dots.needle.33percent"
             case .codex: return "bubble.left.and.bubble.right"
@@ -43,6 +45,7 @@ final class ToolNavigation: ObservableObject {
             case .containers: return "Docker & Podman"
             case .mcp: return "Lokale Werkzeuge für Codex"
             case .infrapilot: return "Cluster-Health · privater MCP"
+            case .remoteComputer: return "SSH-Shell und Bildschirmzugriff"
             case .alphaTrader: return "Trader-Health · privater MCP"
             case .codexLimit: return "Kontingent & Rücksetzzeiten"
             case .codex: return "Chats & neue Aufgaben"
@@ -153,6 +156,7 @@ struct MacToolsView: View {
                 case .containers: ContainersView()
                 case .mcp: MCPPageView()
                 case .infrapilot: PrivateMCPPage(kind: .infrapilot)
+                case .remoteComputer: RemoteComputerView()
                 case .alphaTrader: PrivateMCPPage(kind: .alphatrader)
                 case .codexLimit: CodexUsageView()
                 case .disk: DiskVolumesView(navigation: navigation)

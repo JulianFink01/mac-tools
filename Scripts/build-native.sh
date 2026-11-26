@@ -45,6 +45,7 @@ fi
 ditto Vendor/ChatRenderer "$APP_PATH/Contents/Resources/ChatRenderer"
 ditto Vendor/Mermaid "$APP_PATH/Contents/Resources/Mermaid"
 ditto Vendor/Terminal "$APP_PATH/Contents/Resources/Terminal"
+ditto Vendor/RemoteScreen "$APP_PATH/Contents/Resources/RemoteScreen"
 ditto Vendor/ClamAV "$APP_PATH/Contents/Resources/ClamAV"
 # Static linker archives are build inputs, never runtime resources. Keep source/license material.
 find "$APP_PATH/Contents/Resources/ClamAV" -type f -name '*.a' -delete

@@ -99,8 +99,10 @@ struct SSHConnectionSettings: Equatable {
     var valid: Bool {
         !destination.isEmpty && !destination.hasPrefix("-") && !destination.contains(where: { $0.isWhitespace || $0.isNewline || $0.isASCII && $0.asciiValue! < 32 })
     }
-    var arguments: [String] {
-        var args = ["-tt", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3"]
+    var arguments: [String] { arguments(mode: ["-tt"]) }
+
+    func arguments(mode: [String]) -> [String] {
+        var args = mode + ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3"]
         if !identityFile.isEmpty { args += ["-i", NSString(string: identityFile).expandingTildeInPath, "-o", "IdentitiesOnly=yes"] }
         return args + [destination]
     }

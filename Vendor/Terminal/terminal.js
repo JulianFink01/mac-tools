@@ -13,3 +13,7 @@ window.terminalPaste = text=>term.paste(text);
 window.terminalSelection = ()=>term.getSelection();
 let resizeTimer;new ResizeObserver(()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>fit.fit(),40);}).observe(document.getElementById('terminal'));
 fit.fit();post({type:'ready',columns:term.cols,rows:term.rows});term.focus();
+window.terminalScrollHistory = direction => {
+    if (direction === 0) term.scrollToBottom();
+    else term.scrollPages(direction);
+};

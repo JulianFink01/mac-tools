@@ -1,0 +1,8 @@
+#!/bin/sh
+# Passwords travel only through the private Unix socket and the helper's stdout.
+[ -n "$MACTOOLS_ASKPASS_SOCKET" ] || exit 1
+answer="$(printf '%s\n%s\000' "${SSH_ASKPASS_PROMPT-}" "${1-}" | /usr/bin/nc -U "$MACTOOLS_ASKPASS_SOCKET")"
+case "$answer" in
+    +*) printf '%s\n' "${answer#?}" ;;
+    *) exit 1 ;;
+esac
