@@ -15,44 +15,62 @@ import CryptoKit
     }
     let endpoint: URL
     private let session: URLSession
-    private let loadSecret: () -> Data?
+    private let loadSecret: () throws -> Data?
     private let saveSecret: (Data) throws -> Void
+    private var pendingCredential: Credential?
     private var sessionID: String?
     private var initialized = false
     private var sequence = 0
     private var receiver: OAuthLoopbackReceiver?
-    init(endpoint: URL, session: URLSession? = nil, loadSecret: (() -> Data?)? = nil, saveSecret: ((Data) throws -> Void)? = nil) {
+    init(endpoint: URL, session: URLSession? = nil, loadSecret: (() throws -> Data?)? = nil, saveSecret: ((Data) throws -> Void)? = nil) {
         self.endpoint = endpoint
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 12; configuration.timeoutIntervalForResource = 18
         configuration.httpMaximumConnectionsPerHost = 2; configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = session ?? URLSession(configuration: configuration, delegate: NativeMCPRedirectPolicy(), delegateQueue: nil)
         let account = endpoint.absoluteString
-        self.loadSecret = loadSecret ?? { Self.readKeychain(account) }
+        self.loadSecret = loadSecret ?? { try Self.readKeychain(account) }
         self.saveSecret = saveSecret ?? { try Self.writeKeychain($0, account: account) }
     }
     func cancel() { receiver?.cancel(); receiver = nil; initialized = false; sessionID = nil }
-    private var credential: Credential? { loadSecret().flatMap { try? JSONDecoder().decode(Credential.self, from: $0) } }
-    private func store(_ credential: Credential) throws { try saveSecret(JSONEncoder().encode(credential)) }
-    private func accessToken() async throws -> String {
-        guard var value = credential else { throw Failure.loginRequired }
-        if value.expiresAt > Date().addingTimeInterval(30) { return value.accessToken }
+    private func store(_ credential: Credential) throws {
+        // Once the provider rotates, retry a failed local write before reading the old pair.
+        pendingCredential = credential
+        try saveSecret(JSONEncoder().encode(credential))
+        pendingCredential = nil
+    }
+    private func refresh(_ credential: Credential) async throws -> String {
+        var value = credential
         guard let refresh = value.refreshToken, let url = URL(string: value.tokenEndpoint), url.scheme == "https" else { throw Failure.loginRequired }
         let response = try await tokenRequest(url, fields: ["grant_type":"refresh_token", "refresh_token":refresh, "client_id":value.clientID, "resource":value.resource])
         guard let token = response["access_token"] as? String else { throw Failure.loginRequired }
         value.accessToken = token; value.refreshToken = response["refresh_token"] as? String ?? refresh
         value.expiresAt = Date().addingTimeInterval(response["expires_in"] as? Double ?? 3600)
-        try store(value); initialized = false; return token
+        initialized = false
+        sessionID = nil
+        try store(value)
+        return token
     }
     func call(_ tool: String, arguments: [String: Any]) async throws -> [String: Any] {
-        let token = try await accessToken()
-        do {
-        if !initialized {
-            _ = try await rpc("initialize", params: ["protocolVersion":"2025-03-26", "capabilities":[:], "clientInfo":["name":"MacTools", "version":"0.2.3"]], token: token)
-            _ = try await rpc("notifications/initialized", params: [:], token: token, notification: true)
-            initialized = true
+        if let pendingCredential { try store(pendingCredential) }
+        guard let data = try loadSecret(), let credential = try? JSONDecoder().decode(Credential.self, from: data) else { throw Failure.loginRequired }
+        if credential.expiresAt > Date().addingTimeInterval(30) {
+            do { return try await call(tool, arguments: arguments, token: credential.accessToken) }
+            catch Failure.loginRequired {
+                // A 401 can arrive before the locally recorded expiry. Renew once.
+            }
         }
-        return try await rpc("tools/call", params: ["name":tool, "arguments":arguments], token: token)
+        let token = try await refresh(credential)
+        return try await call(tool, arguments: arguments, token: token)
+    }
+    private func call(_ tool: String, arguments: [String: Any], token: String) async throws -> [String: Any] {
+        do {
+            if !initialized {
+                _ = try await rpc("initialize", params: ["protocolVersion":"2025-03-26", "capabilities":[:], "clientInfo":["name":"MacTools", "version":"0.2.3"]], token: token)
+                _ = try await rpc("notifications/initialized", params: [:], token: token, notification: true)
+                initialized = true
+            }
+            return try await rpc("tools/call", params: ["name":tool, "arguments":arguments], token: token)
         } catch { initialized = false; sessionID = nil; throw error }
     }
     private func rpc(_ method: String, params: [String: Any], token: String?, notification: Bool = false) async throws -> [String: Any] {
@@ -68,7 +86,7 @@ import CryptoKit
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw Failure.invalid("MCP liefert keine HTTP-Antwort.") }
-        if [401,403].contains(http.statusCode) { throw Failure.loginRequired }
+        if http.statusCode == 401 { throw Failure.loginRequired }
         guard (200..<300).contains(http.statusCode) else { throw Failure.invalid("MCP-Abfrage fehlgeschlagen (HTTP \(http.statusCode)).") }
         if let id = http.value(forHTTPHeaderField: "Mcp-Session-Id") { sessionID = id }
         if notification { return [:] }
@@ -109,37 +127,38 @@ import CryptoKit
         return (resourceName, server)
     }
     /// Minimal RFC 7591 registration works with strict providers too; PKCE handles the public client.
-    func signIn(onURL: @escaping (URL) -> Void) async throws {
+    func signIn(onURL: @escaping (URL) throws -> Void) async throws {
         let discovery = try await discover(), server = discovery.server
         func endpoint(_ key: String) throws -> URL { guard let text = server[key] as? String, let url = URL(string:text), url.scheme == "https", url.user == nil, url.password == nil else { throw Failure.invalid("OAuth-Endpunkt fehlt oder ist unsicher.") }; return url }
         let authorization = try endpoint("authorization_endpoint"), token = try endpoint("token_endpoint"), registration = try endpoint("registration_endpoint")
         let state = try Self.random(), verifier = try Self.random()
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
-        let previous = credential
-        let preferredPort = previous.flatMap { URLComponents(string:$0.redirectURI)?.port }.flatMap(UInt16.init(exactly:))
-        var callback = OAuthLoopbackReceiver(state: state)
-        var port: UInt16
-        do { port = try await callback.start(port: preferredPort) } catch { callback = OAuthLoopbackReceiver(state: state); port = try await callback.start(port:nil) }
-        receiver = callback; defer { callback.cancel(); receiver = nil }
-        let redirect = "http://127.0.0.1:\(port)/callback"
-        let clientID: String
-        if let previous, previous.redirectURI == redirect { clientID = previous.clientID }
-        else {
-            var request = URLRequest(url:registration); request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField:"Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["client_name":"MacTools · private Health", "redirect_uris":[redirect], "token_endpoint_auth_method":"none", "grant_types":["authorization_code","refresh_token"], "response_types":["code"]])
-            let (data,response) = try await session.data(for:request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let result = try JSONSerialization.jsonObject(with:data) as? [String:Any], let id = result["client_id"] as? String else { throw Failure.invalid("Der Dienst hat die OAuth-Registrierung abgelehnt.") }; clientID = id
+        try Task.checkCancellation()
+        let callback = OAuthLoopbackReceiver(state: state)
+        receiver = callback
+        defer {
+            callback.cancel()
+            if receiver === callback { receiver = nil }
         }
+        let port = try await callback.start(port: nil)
+        let redirect = "http://127.0.0.1:\(port)/callback"
+        // A reset at the provider invalidates the old registration as well as its tokens.
+        var request = URLRequest(url:registration); request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["client_name":"MacTools · private Health", "redirect_uris":[redirect], "token_endpoint_auth_method":"none", "grant_types":["authorization_code","refresh_token"], "response_types":["code"]])
+        let (data,response) = try await session.data(for:request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let registrationResult = try JSONSerialization.jsonObject(with:data) as? [String:Any], let clientID = registrationResult["client_id"] as? String, !clientID.isEmpty else { throw Failure.invalid("Der Dienst hat die OAuth-Registrierung abgelehnt.") }
+        try Task.checkCancellation()
         var url = URLComponents(url:authorization,resolvingAgainstBaseURL:false)!
         url.queryItems = ["response_type":"code", "client_id":clientID, "redirect_uri":redirect, "state":state, "code_challenge":challenge, "code_challenge_method":"S256", "resource":discovery.resource].map { URLQueryItem(name:$0.key,value:$0.value) }
         if let scopes = server["scopes_supported"] as? [String], !scopes.isEmpty { url.queryItems?.append(URLQueryItem(name:"scope",value:scopes.joined(separator:" "))) }
-        guard let login = url.url else { throw Failure.invalid("Anmeldeseite ungültig.") }; onURL(login)
+        guard let login = url.url else { throw Failure.invalid("Anmeldeseite ungültig.") }; try onURL(login)
         let answer = try await callback.wait()
         if let issuer = answer["iss"], issuer != server["issuer"] as? String { throw Failure.invalid("OAuth-Antwort stammt von einem anderen Aussteller.") }
         if server["authorization_response_iss_parameter_supported"] as? Bool == true, answer["iss"] == nil { throw Failure.invalid("OAuth-Aussteller fehlt in der Antwort.") }
         guard let code = answer["code"] else { throw Failure.invalid("Anmeldung wurde abgelehnt.") }
         let result = try await tokenRequest(token, fields:["grant_type":"authorization_code", "client_id":clientID, "redirect_uri":redirect, "code":code, "code_verifier":verifier, "resource":discovery.resource])
         guard let access = result["access_token"] as? String else { throw Failure.invalid("OAuth liefert kein Zugriffstoken.") }
+        try Task.checkCancellation()
         try store(Credential(clientID:clientID, redirectURI:redirect, accessToken:access, refreshToken:result["refresh_token"] as? String, expiresAt:Date().addingTimeInterval(result["expires_in"] as? Double ?? 3600), tokenEndpoint:token.absoluteString, resource:discovery.resource))
         initialized = false; sessionID = nil
     }
@@ -148,17 +167,24 @@ import CryptoKit
         var body = URLComponents(); body.queryItems = fields.map { URLQueryItem(name:$0.key,value:$0.value) }
         request.httpBody = Data((body.percentEncodedQuery ?? "").replacingOccurrences(of:"+",with:"%2B").utf8)
         let (data,response) = try await session.data(for:request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let value = try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw Failure.loginRequired }; return value
+        guard let http = response as? HTTPURLResponse else { throw Failure.invalid("Der Token-Endpunkt liefert keine HTTP-Antwort.") }
+        let value = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any]
+        if http.statusCode == 401 || (http.statusCode == 400 && ["invalid_grant", "invalid_client", "unauthorized_client"].contains(value?["error"] as? String ?? "")) { throw Failure.loginRequired }
+        guard (200..<300).contains(http.statusCode), let value else { throw Failure.invalid("Token-Abfrage fehlgeschlagen (HTTP \(http.statusCode)).") }
+        return value
     }
     private static func random() throws -> String {
         var bytes = [UInt8](repeating:0,count:32)
         guard SecRandomCopyBytes(kSecRandomDefault,bytes.count,&bytes) == errSecSuccess else { throw Failure.invalid("Sicherer Zufallswert konnte nicht erzeugt werden.") }
         return Data(bytes).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
     }
-    private static func readKeychain(_ account: String) -> Data? {
+    private static func readKeychain(_ account: String) throws -> Data? {
         var item: CFTypeRef?
         let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"com.julianfink.MacTools.PrivateMCP", kSecAttrAccount as String:account, kSecReturnData as String:true, kSecMatchLimit as String:kSecMatchLimitOne]
-        return SecItemCopyMatching(query as CFDictionary,&item) == errSecSuccess ? item as? Data : nil
+        let status = SecItemCopyMatching(query as CFDictionary,&item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else { throw Failure.invalid("Schlüsselbund konnte nicht gelesen werden (\(status)).") }
+        return data
     }
     private static func writeKeychain(_ data: Data, account: String) throws {
         let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"com.julianfink.MacTools.PrivateMCP", kSecAttrAccount as String:account]

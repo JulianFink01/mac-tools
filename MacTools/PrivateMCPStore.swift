@@ -255,7 +255,15 @@ struct AlphaTraderStrategySummary: Equatable {
     @Published private(set) var busy = false
     @Published private(set) var needsLogin = false
     @Published private(set) var signingIn = false
-    @Published private(set) var authorizationURL: URL?
+    @Published private(set) var waitingForBrowser = false
+    private var signInTask: Task<Void, Never>?
+    var showsLogin: Bool { enabled && (needsLogin || signingIn) }
+    var webAppURL: URL? {
+        guard let url = try? Self.validatedEndpoint(endpoint),
+              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        origin.path = "/"
+        return origin.url
+    }
     private let defaults: UserDefaults
     private var client: NativeMCPClient?
     private let permitted: Bool
@@ -348,7 +356,7 @@ struct AlphaTraderStrategySummary: Equatable {
             }
         }
     }
-    func stop() { polling?.cancel(); polling = nil; client?.cancel(); signingIn = false; authorizationURL = nil }
+    func stop() { polling?.cancel(); polling = nil; signInTask?.cancel(); signInTask = nil; client?.cancel(); signingIn = false; waitingForBrowser = false }
     func setEnabled(_ value: Bool) { guard permitted else { return }; enabled = value; defaults.set(value, forKey: "privateMCP.\(id).enabled"); if value { start() } else { stop() } }
     static func validatedEndpoint(_ text: String) throws -> URL {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { throw CodexFailure(message: "Bitte eine HTTPS-MCP-Adresse ohne Zugangsdaten oder URL-Parameter eingeben.") }; return url
@@ -444,19 +452,40 @@ struct AlphaTraderStrategySummary: Equatable {
     }
     private func call(_ tool: String, arguments: [String: Any] = [:]) async throws -> [String: Any] {
         guard permitted, enabled, kind.tools.contains(tool) else { throw CodexFailure(message: "Nur die freigegebenen Health-Werkzeuge sind verfügbar.") }
-        return try await transport().call(tool, arguments: arguments)
+        do { return try await transport().call(tool, arguments: arguments) }
+        catch NativeMCPClient.Failure.loginRequired {
+            needsLogin = true
+            throw NativeMCPClient.Failure.loginRequired
+        }
     }
-    func signIn() async {
-        guard permitted, enabled, !signingIn, !busy else { return }
-        signingIn = true; error = nil
-        defer { signingIn = false; authorizationURL = nil }
-        do {
-            try await transport().signIn { [weak self] url in self?.authorizationURL = url; NSWorkspace.shared.open(url) }
-            needsLogin = false
-            // Refresh after clearing the UI's sign-in flag.
-            signingIn = false; await refresh()
-        } catch is CancellationError { }
-        catch { needsLogin = true; self.error = "Anmeldung konnte nicht abgeschlossen werden. " + error.localizedDescription }
+    func signIn(openBrowser: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) async {
+        guard permitted, enabled, !busy, !signingIn || waitingForBrowser else { return }
+        signInTask?.cancel()
+        client?.cancel()
+        signingIn = true
+        waitingForBrowser = false
+        error = nil
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                try await transport().signIn { url in
+                    guard openBrowser(url) else { throw NativeMCPClient.Failure.invalid("Die Anmeldeseite konnte nicht geöffnet werden.") }
+                    self.waitingForBrowser = true
+                }
+                try Task.checkCancellation()
+                needsLogin = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                needsLogin = true
+                self.error = "Anmeldung konnte nicht abgeschlossen werden. " + error.localizedDescription
+            }
+            signingIn = false
+            waitingForBrowser = false
+            signInTask = nil
+            if !needsLogin { await refresh() }
+        }
+        signInTask = task
+        await task.value
     }
 
 }

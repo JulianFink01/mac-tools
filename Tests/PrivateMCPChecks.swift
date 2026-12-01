@@ -10,10 +10,11 @@ enum ToolNavigation { enum Section { case infrapilot, alphaTrader } }
   let blocked = PrivateMCPService(kind:.infrapilot,defaults:prefs,permitted:false)
   blocked.start(); await blocked.refresh(); await blocked.signIn(); precondition(!blocked.enabled && PrivateMCPHTTPFixture.calls.isEmpty)
   for kind in PrivateMCPKind.allCases {
-   prefs.set("https://fixture.invalid/mcp",forKey:"privateMCP.\(kind.rawValue).endpoint")
+   prefs.set(kind == .infrapilot ? "https://fixture.invalid/api/mcp" : "https://fixture.invalid/mcp",forKey:"privateMCP.\(kind.rawValue).endpoint")
    PrivateMCPHTTPFixture.failed = false; PrivateMCPHTTPFixture.healthyStrategies = false
    let service = PrivateMCPService(kind:kind,defaults:prefs,client:PrivateMCPHTTPFixture.makeClient(),permitted:true)
    await service.refresh(); precondition(service.error == nil && service.health?.metrics.count == (kind == .infrapilot ? 4 : 7),service.error ?? service.detailWarning ?? "Missing metrics")
+   precondition(!service.showsLogin && service.webAppURL?.absoluteString == "https://fixture.invalid/")
    let consumer = UUID()
    precondition(!PrivateMCPHTTPFixture.calls.contains("get_namespace_metrics") && !PrivateMCPHTTPFixture.calls.contains("get_platform_health") && !PrivateMCPHTTPFixture.calls.contains("resolve_strategy_presentations") && !PrivateMCPHTTPFixture.calls.contains("get_leadership_status"))
    service.setDetailsVisible(true,consumer:consumer); await service.refreshDetails()
@@ -41,6 +42,14 @@ enum ToolNavigation { enum Section { case infrapilot, alphaTrader } }
    print("PASS: hidden details make no detail requests; opening reuses menu data; namespace minute throttle and 15-minute metadata cache prevent duplicate requests")
    let confirmed = service.health
    PrivateMCPHTTPFixture.failed = true; await service.refresh(); precondition(service.health == confirmed && service.error != nil && service.critical)
+   precondition(!service.showsLogin, "Health errors must not prompt for login")
+   PrivateMCPHTTPFixture.rejectBearer = true
+   await service.refresh()
+   precondition(service.showsLogin && service.health == confirmed)
+   PrivateMCPHTTPFixture.rejectBearer = false
+   PrivateMCPHTTPFixture.failed = false
+   await service.refresh()
+   precondition(!service.showsLogin)
    service.stop(); PrivateMCPHTTPFixture.calls = []
   }
   func runtime(_ observed: String, _ activity: String = "", desired: String = "RUNNING", age: Double? = nil) -> [String:Any] {
@@ -89,15 +98,76 @@ enum ToolNavigation { enum Section { case infrapilot, alphaTrader } }
   }
   precondition(secret.data != nil && PrivateMCPHTTPFixture.registrations == 1)
   var saved = try JSONDecoder().decode(NativeMCPClient.Credential.self,from:secret.data!)
+  _ = try await client.call("get_operational_health",arguments:[:])
   saved.expiresAt = .distantPast; secret.data = try JSONEncoder().encode(saved)
   PrivateMCPHTTPFixture.failed = false
   _ = try await client.call("get_operational_health",arguments:[:]); precondition(PrivateMCPHTTPFixture.refreshes == 1)
   let registrationsBeforeRestart = PrivateMCPHTTPFixture.registrations
-  let restarted = NativeMCPClient(endpoint:URL(string:"https://fixture.invalid/mcp")!,session:URLSession(configuration:configuration),loadSecret:{ secret.data },saveSecret:{ secret.data = $0 })
+  var refuseWrite = false
+  let restarted = NativeMCPClient(endpoint:URL(string:"https://fixture.invalid/mcp")!,session:URLSession(configuration:configuration),loadSecret:{ secret.data },saveSecret:{
+   if refuseWrite { throw NativeMCPClient.Failure.invalid("Fixture vault unavailable") }
+   secret.data = $0
+  })
   _ = try await restarted.call("get_operational_health",arguments:[:])
+  let rotated = try JSONDecoder().decode(NativeMCPClient.Credential.self, from: secret.data!)
+  precondition(rotated.accessToken != saved.accessToken && rotated.refreshToken != saved.refreshToken)
+  PrivateMCPHTTPFixture.rejectAccessToken = rotated.accessToken
+  refuseWrite = true
+  do {
+   _ = try await restarted.call("get_operational_health",arguments:[:])
+   fatalError("Expected a local write failure")
+  } catch NativeMCPClient.Failure.invalid(let reason) { precondition(reason == "Fixture vault unavailable") }
+  refuseWrite = false
+  _ = try await restarted.call("get_operational_health",arguments:[:])
+  PrivateMCPHTTPFixture.rejectAccessToken = nil
+  precondition(PrivateMCPHTTPFixture.refreshes == 2, "Recovering the rotated pair must not replay a consumed refresh token")
+  let current = try JSONDecoder().decode(NativeMCPClient.Credential.self, from: secret.data!)
+  PrivateMCPHTTPFixture.rejectAccessToken = current.accessToken
+  _ = try await restarted.call("get_operational_health",arguments:[:])
+  PrivateMCPHTTPFixture.rejectAccessToken = nil
+  precondition(PrivateMCPHTTPFixture.refreshes == 3)
+  print("PASS: expiry and early HTTP 401 rotate both tokens across restart; a failed vault write recovers without reusing the refresh token")
   precondition(PrivateMCPHTTPFixture.registrations == registrationsBeforeRestart, "Restart must reuse stored credentials without registering or opening a browser")
   restarted.cancel()
   print("PASS: a fresh MCP client instance reuses the persisted credential without OAuth registration or browser sign-in")
+  let service = PrivateMCPService(kind: .alphatrader, defaults: prefs, client: restarted, permitted: true)
+  PrivateMCPHTTPFixture.forbidHealth = true
+  await service.refresh()
+  precondition(!service.showsLogin && service.error?.contains("403") == true && PrivateMCPHTTPFixture.refreshes == 3)
+  PrivateMCPHTTPFixture.forbidHealth = false
+  saved = try JSONDecoder().decode(NativeMCPClient.Credential.self, from: secret.data!)
+  saved.expiresAt = .distantPast
+  secret.data = try JSONEncoder().encode(saved)
+  PrivateMCPHTTPFixture.tokenStatus = 503
+  await service.refresh()
+  precondition(!service.showsLogin && service.error != nil, "Provider outage must not prompt for credentials")
+  PrivateMCPHTTPFixture.tokenStatus = 400
+  await service.refresh()
+  precondition(service.showsLogin, "Revoked refresh grant must permit a new login")
+  PrivateMCPHTTPFixture.tokenStatus = 200
+  PrivateMCPHTTPFixture.rejectBearer = true
+  var firstURL: URL?
+  let first = Task { await service.signIn { firstURL = $0; return true } }
+  while firstURL == nil && service.error == nil { await Task.yield() }
+  precondition(service.waitingForBrowser && service.showsLogin)
+  let original = URLComponents(url: firstURL!, resolvingAgainstBaseURL: false)!.queryItems!
+  await service.signIn { url in
+   let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+   for key in ["client_id", "state", "code_challenge"] {
+    precondition(fields.first { $0.name == key }?.value != original.first { $0.name == key }?.value)
+   }
+   PrivateMCPHTTPFixture.challenge = fields.first { $0.name == "code_challenge" }!.value!
+   var callback = URLComponents(string: fields.first { $0.name == "redirect_uri" }!.value!)!
+   callback.queryItems = [URLQueryItem(name: "code", value: "fixture-code"), fields.first { $0.name == "state" }!]
+   PrivateMCPHTTPFixture.rejectBearer = false
+   Task { _ = try await URLSession.shared.data(from: callback.url!) }
+   return true
+  }
+  await first.value
+  let replacement = try JSONDecoder().decode(NativeMCPClient.Credential.self, from: secret.data!)
+  precondition(replacement.clientID != saved.clientID && PrivateMCPHTTPFixture.registrations == registrationsBeforeRestart + 2)
+  precondition(!service.showsLogin && !service.waitingForBrowser && service.health != nil && service.error == nil)
+  print("PASS: provider reset and restart during browser login register fresh clients with new state/PKCE; callback restores health and hides login")
   let event = Data("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"ok\":true}}\n\n".utf8)
   let decoded = try NativeMCPClient.message(event,expectedID:42); precondition(decoded["result"] != nil)
   client.cancel()

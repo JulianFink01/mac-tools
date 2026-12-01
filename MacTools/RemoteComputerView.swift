@@ -301,7 +301,14 @@ struct RemoteComputerMenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Remote-Computer").font(.headline)
+            HStack {
+                Text("Remote-Computer").font(.headline)
+                Spacer()
+                iconButton("slider.horizontal.3", label: "Clients verwalten") {
+                    close()
+                    manage()
+                }
+            }
             Divider()
             if store.profiles.isEmpty {
                 Text("Noch keine Clients gespeichert.").foregroundStyle(.secondary)
@@ -322,20 +329,28 @@ struct RemoteComputerMenuView: View {
                     }
                 }.frame(height: min(320, CGFloat(store.profiles.count) * 42))
             }
-            Divider()
-            Button("Clients verwalten …") { close(); manage() }
         }
         .padding(14)
         .frame(width: 380, alignment: .leading)
     }
 
     private func launchButton(_ mode: RemoteConnectionMode, profile: RemoteComputerProfile) -> some View {
-        let label = mode == .shell ? "Shell" : "VNC"
-        return Button(label) {
+        let action = mode == .shell ? "Shell öffnen" : "VNC öffnen"
+        return iconButton(mode == .shell ? "terminal" : "display", label: "\(action) · \(profile.name)") {
             close()
             store.connect(profile, mode: mode, inWindow: true)
         }
-        .accessibilityLabel("\(label) öffnen · \(profile.name)")
+    }
+
+    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 18, height: 20)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 

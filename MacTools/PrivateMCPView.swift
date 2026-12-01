@@ -18,8 +18,7 @@ struct InfraPilotPage: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 18) {
-                ToolPageHeader(title: "InfraPilot", description: "Cluster-Health und direkte SSH-Verbindung", icon: service.kind.icon)
-                Label("Privater Build · nur auf diesem Mac freigeschaltet", systemImage: "lock.shield").font(.callout).foregroundStyle(.mint)
+                PrivateMCPHeader(service: service, description: "Cluster-Health und direkte SSH-Verbindung")
                 ToolTabBar(selection: $tab, options: [ToolTab(value: "Übersicht", title: "Übersicht", icon: "chart.bar.xaxis"), ToolTab(value: "Terminal", title: "Terminal", icon: "terminal")], accessibilityName: "InfraPilot")
             }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 10)
             if tab == "Übersicht" { PrivateMCPConfigurationView(service: service, showsHeader: false) }
@@ -27,6 +26,22 @@ struct InfraPilotPage: View {
         }
     }
 }
+private struct PrivateMCPHeader: View {
+    @ObservedObject var service: PrivateMCPService
+    let description: String
+
+    var body: some View {
+        HStack {
+            ToolPageHeader(title: service.kind.title, description: description, icon: service.kind.icon)
+            if let url = service.webAppURL {
+                Link(destination: url) { Label("Webapp öffnen", systemImage: "arrow.up.right.square") }
+                    .buttonStyle(.bordered)
+            }
+        }
+        Label("Privater Build · nur auf diesem Mac freigeschaltet", systemImage: "lock.shield").font(.callout).foregroundStyle(.mint)
+    }
+}
+
 struct PrivateMCPConfigurationView: View {
     @ObservedObject var service: PrivateMCPService
     var showsHeader = true
@@ -37,23 +52,29 @@ struct PrivateMCPConfigurationView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if showsHeader {
-                    ToolPageHeader(title: service.kind.title, description: "Health und Status live über MCP", icon: service.kind.icon)
-                    Label("Privater Build · nur auf diesem Mac freigeschaltet", systemImage: "lock.shield").font(.callout).foregroundStyle(.mint)
+                    PrivateMCPHeader(service: service, description: "Health und Status live über MCP")
                 }
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack { Label(service.stateLabel, systemImage: service.critical ? "exclamationmark.triangle.fill" : "checkmark.circle").font(.title2.weight(.semibold)).foregroundStyle(service.critical ? Color.red : .primary); Spacer(); if service.busy { ProgressView().controlSize(.small) } }
-                    if let health = service.health {
-                        HStack(spacing: 24) { ForEach(health.stats, id: \.self) { Text($0).font(.system(size: 16, weight: .medium, design: .rounded)) } }
-                        Text("Stand " + health.checkedAt.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                if service.showsLogin {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label(service.stateLabel, systemImage: "lock").font(.headline)
+                        if let error = service.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+                        Button(service.signingIn ? "Anmeldung neu starten" : "Im Browser anmelden") {
+                            Task { await service.signIn() }
+                        }.buttonStyle(.borderedProminent).tint(.mint)
+                            .disabled(service.busy || (service.signingIn && !service.waitingForBrowser))
+                        Text("Die Anmeldung und Freigabe erfolgen beim Dienst. Zugangsdaten verwaltet der lokale MCP-Client im macOS-Schlüsselbund.").font(.caption).foregroundStyle(.secondary)
+                    }.padding(24).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+                } else {
+                    HStack {
+                        Text(service.stateLabel).foregroundStyle(service.critical ? Color.red : .primary)
+                        Spacer()
+                        Button("Aktualisieren") { Task { await service.refresh() } }.disabled(!service.enabled || service.busy)
                     }
                     if let error = service.error { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
-                    HStack {
-                        Button(service.signingIn ? "Anmeldung läuft …" : "Im Browser anmelden") { Task { await service.signIn() } }.buttonStyle(.borderedProminent).tint(.mint).disabled(!service.enabled || service.busy || service.signingIn)
-                        if let url = service.authorizationURL { Link("Anmeldeseite erneut öffnen", destination: url) }
-                        Button("Aktualisieren") { Task { await service.refresh() } }.disabled(!service.enabled || service.busy || service.signingIn)
-                    }
-                    Text("Die Anmeldung und Freigabe erfolgen beim Dienst. Zugangsdaten verwaltet der lokale MCP-Client im macOS-Schlüsselbund.").font(.caption).foregroundStyle(.secondary)
-                }.padding(24).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+                }
+                if let health = service.health {
+                    Text("Letzter bestätigter Stand · " + health.checkedAt.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                }
                 if let health = service.health {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 14)], alignment: .leading, spacing: 14) {
                         ForEach(health.metrics) { metric in
