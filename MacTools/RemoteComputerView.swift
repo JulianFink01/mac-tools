@@ -322,8 +322,12 @@ struct RemoteComputerMenuView: View {
                                     Text(profile.destination).font(.caption).foregroundStyle(.secondary)
                                 }.lineLimit(1).help(profile.destination)
                                 Spacer()
-                                launchButton(.shell, profile: profile)
-                                if profile.vncPort != nil { launchButton(.screen, profile: profile) }
+                                RemoteLaunchButtons(profile: profile) { mode in
+                                    close()
+                                    store.connect(profile, mode: mode, inWindow: true)
+                                }
+                                .font(.system(size: 15, weight: .medium))
+                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -332,14 +336,6 @@ struct RemoteComputerMenuView: View {
         }
         .padding(14)
         .frame(width: 380, alignment: .leading)
-    }
-
-    private func launchButton(_ mode: RemoteConnectionMode, profile: RemoteComputerProfile) -> some View {
-        let action = mode == .shell ? "Shell öffnen" : "VNC öffnen"
-        return iconButton(mode == .shell ? "terminal" : "display", label: "\(action) · \(profile.name)") {
-            close()
-            store.connect(profile, mode: mode, inWindow: true)
-        }
     }
 
     private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -351,6 +347,75 @@ struct RemoteComputerMenuView: View {
         .buttonStyle(.bordered)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct RemoteLaunchButtons: View {
+    let profile: RemoteComputerProfile
+    let launch: (RemoteConnectionMode) -> Void
+
+    var body: some View {
+        button(.shell)
+        if profile.vncPort != nil { button(.screen) }
+    }
+
+    private func button(_ mode: RemoteConnectionMode) -> some View {
+        let label = (mode == .shell ? "Shell öffnen" : "VNC öffnen") + " · " + profile.name
+        return Button { launch(mode) } label: {
+            Label(label, systemImage: mode.icon)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 18, minHeight: 20)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
+struct QuickPanelRemoteShortcuts: View {
+    @ObservedObject var store: RemoteComputerStore
+    let close: () -> Void
+
+    var body: some View {
+        if !store.profiles.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(store.profiles) { profile in
+                        HStack(spacing: 3) {
+                            Text(profile.name)
+                            buttons(for: profile)
+                        }
+                    }
+                }
+                .fixedSize()
+                Menu {
+                    ForEach(store.profiles) { profile in
+                        Section(profile.name) {
+                            Button("Shell öffnen") { launch(.shell, for: profile) }
+                            if profile.vncPort != nil {
+                                Button("VNC öffnen") { launch(.screen, for: profile) }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Remote-Computer", systemImage: "desktopcomputer")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func buttons(for profile: RemoteComputerProfile) -> some View {
+        RemoteLaunchButtons(profile: profile) { launch($0, for: profile) }
+            .buttonStyle(.plain)
+    }
+
+    private func launch(_ mode: RemoteConnectionMode, for profile: RemoteComputerProfile) {
+        close()
+        store.connect(profile, mode: mode, inWindow: true)
     }
 }
 

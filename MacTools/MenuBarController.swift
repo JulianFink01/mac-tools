@@ -668,7 +668,12 @@ struct QuickPanelView: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Spacer()
+                if !editingWidgets && !startsEditing {
+                    QuickPanelRemoteShortcuts(store: .shared) { closePanel?() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Spacer()
+                }
                 Button { withAnimation(.easeInOut(duration: 0.18)) { editingWidgets.toggle() } } label: { Image(systemName: editingWidgets ? "checkmark.circle.fill" : "slider.horizontal.3") }.buttonStyle(.plain).help("Widgets bearbeiten").accessibilityLabel("Widgets bearbeiten")
                 Label("Live", systemImage: "circle.fill").font(.caption2).foregroundStyle(.green)
                 Button { openSection(.monitoring) } label: { Image(systemName: "arrow.up.right.square") }.buttonStyle(.plain).help("Systemmonitor öffnen")
