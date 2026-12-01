@@ -16,14 +16,11 @@ import WebKit
     private let page: URL
     private let arguments: [String]
     private let environment: [String: String]
-    private let readQueue = DispatchQueue(label: "MacTools.RemoteScreen.read", qos: .userInitiated)
-    private let writeQueue = DispatchQueue(label: "MacTools.RemoteScreen.write", qos: .userInitiated)
     private var process: Process?
-    private var stream: FileHandle?
+    private var relay: RemoteScreenRelay?
     private var stderr: FileHandle?
     private var diagnostic = ""
     private var open = true
-    private var bytesQueued = 0
     private var timeout: Task<Void, Never>?
     private var remoteText: String?
     var onCredentials: ([String]) -> Void = { _ in }
@@ -38,7 +35,7 @@ import WebKit
         arguments = profile.ssh.arguments(mode: [
             "-M", "-S", controlPath, "-x", "-T", "-W", "127.0.0.1:\(vncPort)",
             "-o", "ClearAllForwardings=yes", "-o", "ControlPersist=no", "-o", "ServerAliveInterval=10",
-            "-o", "BatchMode=no", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=ask",
+            "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=ask",
             "-o", "PermitLocalCommand=no", "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no"
         ])
         let configuration = WKWebViewConfiguration()
@@ -72,6 +69,9 @@ import WebKit
         switch type {
         case "ready":
             guard process == nil else { return }
+            // A ProxyCommand can wait for an interactive browser login before SSH gets a banner.
+            // Resume the VNC deadline only once the server actually sends RFB data.
+            timeout?.cancel()
             do { try startTunnel() } catch { close(error.localizedDescription) }
         case "connected":
             timeout?.cancel()
@@ -89,10 +89,6 @@ import WebKit
                 }
                 waitForAuthentication()
                 onCredentials(types)
-            }
-        case "write":
-            if let encoded = body["data"] as? String, encoded.count <= 24_000, let data = Data(base64Encoded: encoded) {
-                send(data)
             }
         case "securityFailure":
             credentialsRejected = true
@@ -112,7 +108,7 @@ import WebKit
         if open && !connected { status = message }
     }
 
-    func armTimeout() {
+    private func armTimeout() {
         timeout?.cancel()
         timeout = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
@@ -133,7 +129,7 @@ import WebKit
         }
     }
 
-    func pasteClipboard() {
+    func pasteClipboard(terminalShortcut: Bool = false) {
         guard connected, !clipboardBusy else { return }
         let contents = RemoteClipboard.capture()
         guard !contents.isEmpty else {
@@ -158,11 +154,11 @@ import WebKit
                 clipboardStatus = "Text per VNC gesendet."
                 try? await Task.sleep(nanoseconds: 180_000_000)
             }
-            await viewerCall("window.remoteScreen.controlKey('v')")
+            await clipboardShortcut("v", terminalShortcut: terminalShortcut)
         }
     }
 
-    func copyClipboard() {
+    func copyClipboard(terminalShortcut: Bool = false) {
         guard connected, !clipboardBusy else { return }
         clipboardBusy = true
         clipboardStatus = "Zwischenablage wird geholt …"
@@ -170,7 +166,7 @@ import WebKit
         let changeCount = NSPasteboard.general.changeCount
         Task { @MainActor in
             defer { clipboardBusy = false }
-            await viewerCall("window.remoteScreen.controlKey('c')")
+            await clipboardShortcut("c", terminalShortcut: terminalShortcut)
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard connected else { return }
             do {
@@ -192,6 +188,14 @@ import WebKit
                 }
             }
         }
+    }
+
+    private func clipboardShortcut(_ key: String, terminalShortcut: Bool) async {
+        var shifted = terminalShortcut
+        if !shifted, let target = try? await clipboard.exchange("target") {
+            shifted = target == Data("terminal".utf8)
+        }
+        await viewerCall("window.remoteScreen.controlKey(key, shifted)", ["key": key, "shifted": shifted])
     }
 
     private func viewerCall(_ code: String, _ arguments: [String: Any] = [:]) async {
@@ -234,66 +238,32 @@ import WebKit
                 self.close(error.isEmpty ? "SSH-Tunnel beendet · Exit \(process.terminationStatus)" : error)
             }
         }
+        let relay = try RemoteScreenRelay(stream: local, onFirstServerData: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.open, !self.connected else { return }
+                self.status = "VNC-Verbindung wird aufgebaut …"
+                self.armTimeout()
+            }
+        }) { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.open else { return }
+                let error = self.diagnostic.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.close(error.isEmpty ? message : error)
+            }
+        }
         try process.run()
-        stream = local
+        self.relay = relay
         self.process = process
-        status = "SSH-Tunnel und VNC-Verbindung werden aufgebaut …"
-        receive(from: local)
-    }
-
-    private func receive(from stream: FileHandle) {
-        readQueue.async { [weak self] in
-            let fd = stream.fileDescriptor
-            var bytes = Data(count: 256 * 1024)
-            let count = bytes.withUnsafeMutableBytes { buffer -> Int in
-                guard let base = buffer.baseAddress else { return 0 }
-                var total: Int
-                repeat { total = recv(fd, base, buffer.count, 0) } while total < 0 && errno == EINTR
-                // Once data arrives, collect what is already queued without delaying a small update.
-                while total > 0 && total < buffer.count {
-                    let additional = recv(fd, base.advanced(by: total), buffer.count - total, MSG_DONTWAIT)
-                    if additional < 0 && errno == EINTR { continue }
-                    guard additional > 0 else { break }
-                    total += additional
-                }
-                return total
-            }
-            guard count > 0 else {
-                Task { @MainActor in
-                    guard let self, self.open else { return }
-                    let error = self.diagnostic.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.close(error.isEmpty ? "Der SSH-Bildkanal wurde geschlossen." : error)
-                }
-                return
-            }
-            bytes.count = count
-            let encoded = bytes.base64EncodedString()
+        status = "Warte auf den SSH-Tunnel und den VNC-Server. Falls sich eine Browser-Anmeldung öffnet, schließe sie dort ab."
+        relay.start { [weak self] endpoint, ticket in
             Task { @MainActor in
                 guard let self, self.open else { return }
                 do {
-                    _ = try await self.webView.callAsyncJavaScript("window.remoteScreen.receive(data)",
-                                                                   arguments: ["data": encoded], in: nil, contentWorld: .page)
-                    if self.open { self.receive(from: stream) }
+                    _ = try await self.webView.callAsyncJavaScript("window.startRemoteScreen(endpoint, ticket)",
+                        arguments: ["endpoint": endpoint, "ticket": ticket], in: nil, contentWorld: .page)
                 } catch {
-                    self.close("Bildschirmdaten konnten nicht angezeigt werden.")
+                    self.close("Der lokale Bildschirmkanal konnte nicht geöffnet werden.")
                 }
-            }
-        }
-    }
-
-    private func send(_ data: Data) {
-        guard let stream else { return }
-        guard bytesQueued + data.count <= 1_048_576 else {
-            close("Der SSH-Tunnel nimmt keine Eingaben mehr an.")
-            return
-        }
-        bytesQueued += data.count
-        writeQueue.async { [weak self] in
-            let written = (try? stream.write(contentsOf: data)) != nil
-            Task { @MainActor in
-                guard let self, self.open else { return }
-                self.bytesQueued -= data.count
-                if !written { self.close("Der SSH-Tunnel wurde unterbrochen.") }
             }
         }
     }
@@ -304,8 +274,8 @@ import WebKit
         connected = false
         clipboardStatus = nil
         timeout?.cancel()
-        if let stream { shutdown(stream.fileDescriptor, SHUT_RDWR) }
-        stream = nil
+        relay?.stop()
+        relay = nil
         stderr?.readabilityHandler = nil
         stderr = nil
         if let process, process.isRunning { process.terminate() }
@@ -323,12 +293,13 @@ final class RemoteScreenWebView: WKWebView {
     weak var screen: RemoteScreen?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        guard modifiers == .command || modifiers == [.command, .shift],
               let focused = window?.firstResponder as? NSView, focused === self || focused.isDescendant(of: self),
               let screen, screen.connected else { return super.performKeyEquivalent(with: event) }
-        switch event.charactersIgnoringModifiers {
-        case "c": screen.copyClipboard()
-        case "v": screen.pasteClipboard()
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "c": screen.copyClipboard(terminalShortcut: modifiers.contains(.shift))
+        case "v": screen.pasteClipboard(terminalShortcut: modifiers.contains(.shift))
         default: return super.performKeyEquivalent(with: event)
         }
         return true
@@ -346,11 +317,17 @@ struct RemoteScreenSurface: NSViewRepresentable {
     final class Host: NSView {
         weak var screen: RemoteScreen?
         let detached: Bool
+        private var resizeTimer: Timer?
+        private var lastFit: TimeInterval = 0
 
         init(screen: RemoteScreen, detached: Bool) {
             self.screen = screen
             self.detached = detached
             super.init(frame: .zero)
+            if detached {
+                wantsLayer = true
+                layer?.masksToBounds = true
+            }
         }
 
         @available(*, unavailable)
@@ -358,7 +335,48 @@ struct RemoteScreenSurface: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if window == nil { cancelResize() }
             mount()
+        }
+
+        override func resizeSubviews(withOldSize oldSize: NSSize) {
+            guard detached else {
+                super.resizeSubviews(withOldSize: oldSize)
+                return
+            }
+            guard resizeTimer == nil else { return }
+            let delay = lastFit + 1.0 / 12 - ProcessInfo.processInfo.systemUptime
+            guard delay > 0 else {
+                fitViewer()
+                return
+            }
+            // Each WebKit viewport change also triggers noVNC layout. Use the
+            // latest bounds per tick, including while AppKit tracks the drag.
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.resizeTimer = nil
+                    self?.fitViewer()
+                }
+            }
+            resizeTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        override func viewDidEndLiveResize() {
+            super.viewDidEndLiveResize()
+            cancelResize()
+            fitViewer()
+        }
+
+        private func cancelResize() {
+            resizeTimer?.invalidate()
+            resizeTimer = nil
+        }
+
+        private func fitViewer() {
+            guard let viewer = screen?.webView, viewer.superview === self, viewer.frame != bounds else { return }
+            viewer.frame = bounds
+            lastFit = ProcessInfo.processInfo.systemUptime
         }
 
         func mount() {
@@ -367,7 +385,7 @@ struct RemoteScreenSurface: NSViewRepresentable {
             guard viewer.superview !== self else { return }
             viewer.removeFromSuperview()
             viewer.frame = bounds
-            viewer.autoresizingMask = [.width, .height]
+            viewer.autoresizingMask = detached ? [] : [.width, .height]
             addSubview(viewer)
         }
     }
@@ -449,6 +467,23 @@ private struct RemoteClipboard {
     }
 
     private func run(_ action: String, _ data: Data) throws -> Data {
+        let command: String
+        switch action {
+        case "target":
+            // Xfce Terminal reserves Ctrl+C for interrupting the foreground process.
+            command = #"""
+            export DISPLAY="${DISPLAY:-:0}"
+            active=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null) || exit 0
+            active=${active%%,*}
+            case "$(xprop -id "${active##* }" WM_CLASS 2>/dev/null)" in
+                *'"xfce4-terminal"'*|*'"Xfce4-terminal"'*) printf terminal ;;
+            esac
+            """#
+        case "set", "get":
+            command = "/usr/local/bin/mactools-clipboard " + action
+        default:
+            throw POSIXError(.EINVAL)
+        }
         var descriptors: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw POSIXError(.EIO) }
         let local = FileHandle(fileDescriptor: descriptors[0], closeOnDealloc: true)
@@ -465,7 +500,7 @@ private struct RemoteClipboard {
             "-o", "SessionType=default", "-o", "ControlMaster=no", "-o", "ControlPersist=no",
             "-o", "PermitLocalCommand=no", "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no"
-        ]) + ["/usr/local/bin/mactools-clipboard", action]
+        ]) + [command]
         process.environment = environment
         process.standardInput = child
         process.standardOutput = child

@@ -14,6 +14,7 @@ F07100000000000000000011 = {isa = PBXBuildFile; fileRef = F071000000000000000000
 F07100000000000000000012 = {isa = PBXBuildFile; fileRef = F07100000000000000000002; };
 F07100000000000000000013 = {isa = PBXBuildFile; fileRef = F07100000000000000000003; };
 F07100000000000000000014 = {isa = PBXBuildFile; fileRef = F07100000000000000000004; };
+F07100000000000000000015 = {isa = PBXBuildFile; fileRef = F07100000000000000000005; };
 F06900000000000000000003 = {isa = PBXBuildFile; fileRef = F06900000000000000000001; };
 F06900000000000000000004 = {isa = PBXBuildFile; fileRef = F06900000000000000000002; };
 F06900000000000000000006 = {isa = PBXBuildFile; fileRef = F06900000000000000000005; };
@@ -88,6 +89,7 @@ F07400000000000000000002 = {isa = PBXFileReference; lastKnownFileType = folder; 
 F07100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSSH.swift; sourceTree = "<group>"; };
 F07100000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteScreen.swift; sourceTree = "<group>"; };
 F07100000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteComputerView.swift; sourceTree = "<group>"; };
+F07100000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteScreenRelay.swift; sourceTree = "<group>"; };
 F07100000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; path = Vendor/RemoteScreen; sourceTree = "SOURCE_ROOT"; };
 F06900000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalProcess.swift; sourceTree = "<group>"; };
 F06900000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfraTerminalView.swift; sourceTree = "<group>"; };
@@ -209,6 +211,7 @@ F06900000000000000000001,
 F06900000000000000000002,
 F07100000000000000000001,
 F07100000000000000000002,
+F07100000000000000000005,
 F07100000000000000000003,
 F06900000000000000000005,
 F07100000000000000000004,
@@ -368,6 +371,7 @@ F06900000000000000000003,
 F06900000000000000000004,
 F07100000000000000000011,
 F07100000000000000000012,
+F07100000000000000000015,
 F07100000000000000000013,
                 0A0001350000000000000001,
                 0A0001310000000000000001,

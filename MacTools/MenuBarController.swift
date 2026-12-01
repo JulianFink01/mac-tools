@@ -50,6 +50,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var toolActions: [ToolNavigation.Section: PinnedToolAction] = [:]
     private let codexPopover = NSPopover()
     private let processPopover = NSPopover()
+    private let remotePopover = NSPopover()
     private var processRefreshTask: Task<Void, Never>?
     private let usagePopover = NSPopover()
     private var usageLabel: CodexStatusLabel?
@@ -92,6 +93,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 openSettings: { [weak self] in self?.codexPopover.close(); openSettings(.navigation) },
                 openLimits: { [weak self] in self?.codexPopover.close(); openSection(.codexLimit) },
                 newChat: { [weak self] in self?.codexPopover.close(); CodexPopupController.shared.show(chatID: nil) }).frame(width: 390, height: statsHeight))
+        }
+        remotePopover.behavior = .transient
+        remotePopover.delegate = self
+        panelContent[ObjectIdentifier(remotePopover)] = { [weak self] in
+            NSHostingController(rootView: RemoteComputerMenuView(store: .shared,
+                close: { [weak self] in self?.remotePopover.close() },
+                manage: { openSection(.remoteComputer) }))
         }
         processPopover.behavior = .transient
         processPopover.delegate = self
@@ -157,7 +165,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 if enabled.contains(tool), self.toolItems[tool] == nil {
                     let item = NSStatusBar.system.statusItem(withLength: tool == .codex ? 52 : tool == .codexLimit ? 46 : NSStatusItem.squareLength)
                     let action = PinnedToolAction { [weak self] in
-                        if tool == .codex { self?.toggleCodexStats() } else if tool == .processes { self?.toggleProcessMenu() } else if tool == .codexLimit, let button = self?.toolItems[tool]?.button {
+                        if tool == .remoteComputer, let self, let button = self.toolItems[tool]?.button {
+                            if self.remotePopover.isShown { self.remotePopover.close() }
+                            else {
+                                self.prepareContent(self.remotePopover)
+                                self.remotePopover.showFocused(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                            }
+                        } else if tool == .codex { self?.toggleCodexStats() } else if tool == .processes { self?.toggleProcessMenu() } else if tool == .codexLimit, let button = self?.toolItems[tool]?.button {
                             if self?.usagePopover.isShown == true { self?.usagePopover.close() } else if let panel = self?.usagePopover { self?.prepareContent(panel); panel.showFocused(relativeTo: button.bounds, of: button, preferredEdge: .minY) }; CodexStore.shared.start()
                         } else { openSection(tool) }
                     }
@@ -186,6 +200,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     }
                 } else if !enabled.contains(tool), let item = self.toolItems.removeValue(forKey: tool) {
                     if tool == .codex { self.codexPopover.close(); self.codexLabel = nil }
+                    if tool == .remoteComputer { self.remotePopover.close() }
                     if tool == .processes { self.processPopover.close(); self.processRefreshTask?.cancel(); self.processRefreshTask = nil }
                     if tool == .codexLimit { self.usagePopover.close(); self.usageLabel = nil }
                     self.toolVisibility.removeValue(forKey: tool)?.invalidate()
@@ -244,7 +259,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         folderVisibility.values.forEach { $0.invalidate() }; folderVisibility.removeAll()
         toolVisibility.values.forEach { $0.invalidate() }; toolVisibility.removeAll()
         mainSubscription?.cancel(); folderSubscription?.cancel(); toolSubscription?.cancel(); codexSubscription?.cancel(); usageSubscription?.cancel()
-        popover.close(); codexPopover.close(); processPopover.close(); usagePopover.close()
+        popover.close(); codexPopover.close(); processPopover.close(); remotePopover.close(); usagePopover.close()
         processRefreshTask?.cancel(); processRefreshTask = nil
         for item in Array(folderItems.values) + Array(toolItems.values) + Array(chatItems.values) { NSStatusBar.system.removeStatusItem(item) }
         folderItems.removeAll(); toolItems.removeAll(); chatItems.removeAll(); NSStatusBar.system.removeStatusItem(statusItem)

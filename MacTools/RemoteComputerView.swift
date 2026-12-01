@@ -39,7 +39,9 @@ struct RemoteLoginPrompt: Identifiable {
     @Published private(set) var status = "Verbindung wird vorbereitet …"
     @Published private(set) var active = true
     @Published private(set) var detached = false
-    private var screenWindow: RemoteDisplayWindow?
+    private(set) var credentialsRejected = false
+    private var sessionWindow: RemoteSessionWindow?
+    private weak var store: RemoteComputerStore?
     private var auth: RemoteSSHAuth?
     private var startup: Task<Void, Never>?
     private var pendingPrompt: RemoteLoginPrompt?
@@ -48,7 +50,8 @@ struct RemoteLoginPrompt: Identifiable {
     private var touchIDDeclined = false
     private var automaticAttempts: Set<RemoteLoginPrompt.PasswordKind> = []
 
-    init(profile: RemoteComputerProfile, mode: RemoteConnectionMode, manualVNC: Bool = false) {
+    init(profile: RemoteComputerProfile, mode: RemoteConnectionMode, store: RemoteComputerStore, manualVNC: Bool = false) {
+        self.store = store
         self.profile = profile
         self.mode = mode
         if manualVNC { automaticAttempts.insert(.vnc) }
@@ -148,40 +151,58 @@ struct RemoteLoginPrompt: Identifiable {
         self.prompt = nil
         screen?.showAuthenticationStatus("Verbindung wird aufgebaut …")
         switch prompt.kind {
-        case .ssh: auth?.answer(values["password"]); screen?.armTimeout()
-        case .confirm: auth?.answer("yes"); screen?.armTimeout()
-        case .notice: auth?.answer(""); screen?.armTimeout()
+        case .ssh: auth?.answer(values["password"])
+        case .confirm: auth?.answer("yes")
+        case .notice: auth?.answer("")
         case .vnc: screen?.authenticate(values)
         }
     }
 
-    func showScreenWindow(fullScreen: Bool = false) {
-        guard mode == .screen else { return }
-        screen?.isDetached = true
-        detached = true
-        let window = screenWindow ?? RemoteDisplayWindow(connection: self)
-        screenWindow = window
+    func showSessionWindow(fullScreen: Bool = false) {
+        if !detached {
+            screen?.isDetached = true
+            detached = true
+        }
+        let window = sessionWindow ?? RemoteSessionWindow(connection: self)
+        sessionWindow = window
         window.showWindow(nil)
         window.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if fullScreen { window.setFullScreen(true) }
     }
 
-    func dockScreen() {
-        screenWindow = nil
+    func showInMacTools() {
+        store?.selectedProfile = profile.id
+        store?.selectedConnection = id
+        sessionWindow?.returnToMacTools()
+        store?.showRemoteComputer?()
+    }
+
+    func closeFromWindow() {
+        store?.close(self)
+    }
+
+    func dockSession() {
+        sessionWindow = nil
         screen?.isDetached = false
         detached = false
     }
 
     func close() {
         startup?.cancel()
-        screenWindow?.window?.close()
+        sessionWindow?.returnToMacTools()
         terminal?.close()
         screen?.close()
         finish()
     }
 
     private func finish() {
+        guard active else { return }
+        if let screen {
+            status = screen.status
+            credentialsRejected = screen.credentialsRejected
+            self.screen = nil
+        }
         active = false
         authentication?.invalidate()
         authentication = nil
@@ -201,6 +222,7 @@ struct RemoteLoginPrompt: Identifiable {
     @Published var selectedConnection: UUID?
     private let defaults: UserDefaults
     private let key = "remoteComputerProfiles"
+    var showRemoteComputer: (() -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -239,11 +261,24 @@ struct RemoteLoginPrompt: Identifiable {
         connections.filter { $0.profile.id == profile.id }.forEach { close($0) }
     }
 
-    func connect(_ profile: RemoteComputerProfile, mode: RemoteConnectionMode, manualVNC: Bool = false) {
+    func connect(_ profile: RemoteComputerProfile, mode: RemoteConnectionMode, manualVNC: Bool = false, inWindow: Bool = false) {
         guard mode == .shell || profile.vncPort != nil else { return }
-        let connection = RemoteComputerConnection(profile: profile, mode: mode, manualVNC: manualVNC)
+        selectedProfile = profile.id
+        if mode == .screen {
+            let screens = connections.filter { $0.mode == .screen && $0.profile.id == profile.id }
+            if let existing = screens.first(where: {
+                $0.active && $0.profile.ssh == profile.ssh && $0.profile.vncPort == profile.vncPort
+            }) {
+                selectedConnection = existing.id
+                if inWindow || existing.detached { existing.showSessionWindow() }
+                return
+            }
+            screens.filter { !$0.active }.forEach { close($0) }
+        }
+        let connection = RemoteComputerConnection(profile: profile, mode: mode, store: self, manualVNC: manualVNC)
         connections.append(connection)
         selectedConnection = connection.id
+        if inWindow { connection.showSessionWindow() }
     }
 
     func close(_ connection: RemoteComputerConnection) {
@@ -256,6 +291,51 @@ struct RemoteLoginPrompt: Identifiable {
         connections.forEach { $0.close() }
         connections = []
         selectedConnection = nil
+    }
+}
+
+struct RemoteComputerMenuView: View {
+    @ObservedObject var store: RemoteComputerStore
+    let close: () -> Void
+    let manage: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Remote-Computer").font(.headline)
+            Divider()
+            if store.profiles.isEmpty {
+                Text("Noch keine Clients gespeichert.").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(store.profiles) { profile in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(profile.name).fontWeight(.medium)
+                                    Text(profile.destination).font(.caption).foregroundStyle(.secondary)
+                                }.lineLimit(1).help(profile.destination)
+                                Spacer()
+                                launchButton(.shell, profile: profile)
+                                if profile.vncPort != nil { launchButton(.screen, profile: profile) }
+                            }
+                        }
+                    }
+                }.frame(height: min(320, CGFloat(store.profiles.count) * 42))
+            }
+            Divider()
+            Button("Clients verwalten …") { close(); manage() }
+        }
+        .padding(14)
+        .frame(width: 380, alignment: .leading)
+    }
+
+    private func launchButton(_ mode: RemoteConnectionMode, profile: RemoteComputerProfile) -> some View {
+        let label = mode == .shell ? "Shell" : "VNC"
+        return Button(label) {
+            close()
+            store.connect(profile, mode: mode, inWindow: true)
+        }
+        .accessibilityLabel("\(label) öffnen · \(profile.name)")
     }
 }
 
@@ -315,9 +395,15 @@ struct RemoteComputerView: View {
             }
             List(selection: $store.selectedProfile) {
                 ForEach(store.profiles) { profile in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(profile.name).fontWeight(.medium)
-                        Text(profile.destination).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(profile.name).fontWeight(.medium)
+                            Text(profile.destination).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        openButton(.shell, for: profile)
+                        if profile.vncPort != nil { openButton(.screen, for: profile) }
                     }
                     .tag(profile.id)
                     .contextMenu {
@@ -341,18 +427,20 @@ struct RemoteComputerView: View {
         }.frame(width: 210)
     }
 
+    private func openButton(_ mode: RemoteConnectionMode, for profile: RemoteComputerProfile) -> some View {
+        let title = "\(mode.rawValue) öffnen"
+        return Button {
+            store.connect(profile, mode: mode)
+        } label: {
+            Image(systemName: mode.icon).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(title)
+        .accessibilityLabel("\(title) · \(profile.name)")
+    }
+
     private var connectionPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let profile {
-                HStack {
-                    Text(profile.name).font(.headline).lineLimit(1)
-                    Spacer()
-                    Button { store.connect(profile, mode: .shell) } label: { Label("Shell öffnen", systemImage: "terminal") }
-                    if profile.vncPort != nil {
-                        Button { store.connect(profile, mode: .screen) } label: { Label("Bildschirm öffnen", systemImage: "display") }
-                    }
-                }
-            }
             if store.connections.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "desktopcomputer").font(.system(size: 38)).foregroundStyle(.mint)
@@ -386,13 +474,13 @@ struct RemoteComputerView: View {
                 }
                 if let connection = selectedConnection, connection.mode == .screen {
                     HStack {
-                        Button { connection.showScreenWindow() } label: { Label("Separates Fenster", systemImage: "macwindow") }
-                        Button { connection.showScreenWindow(fullScreen: true) } label: { Label("Vollbild", systemImage: "arrow.up.left.and.arrow.down.right") }
+                        Button { connection.showSessionWindow() } label: { Label("Separates Fenster", systemImage: "macwindow") }
+                        Button { connection.showSessionWindow(fullScreen: true) } label: { Label("Vollbild", systemImage: "arrow.up.left.and.arrow.down.right") }
                         if !connection.active {
                             Button("Erneut verbinden") {
                                 let profile = store.profiles.first { $0.id == connection.profile.id } ?? connection.profile
                                 store.close(connection)
-                                store.connect(profile, mode: .screen, manualVNC: connection.screen?.credentialsRejected == true)
+                                store.connect(profile, mode: .screen, manualVNC: connection.credentialsRejected)
                             }
                         }
                     }
@@ -418,7 +506,7 @@ private struct RemoteConnectionPane: View {
     var body: some View {
         if connection.detached == inWindow { content }
         else {
-            Button("Bildschirmfenster anzeigen") { connection.showScreenWindow() }
+            Button(connection.mode == .shell ? "Shell-Fenster anzeigen" : "Bildschirmfenster anzeigen") { connection.showSessionWindow() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -442,29 +530,30 @@ private struct RemoteConnectionPane: View {
     }
 }
 
-private final class RemoteDisplayNSWindow: NSWindow {
+private final class RemoteSessionNSWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
 
-@MainActor final class RemoteDisplayWindow: NSWindowController, NSWindowDelegate {
+@MainActor final class RemoteSessionWindow: NSWindowController, NSWindowDelegate {
     private weak var connection: RemoteComputerConnection?
     private var windowedFrame: NSRect?
+    private var returningToMacTools = false
     private static let windowedStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
 
     init(connection: RemoteComputerConnection) {
         self.connection = connection
-        let window = RemoteDisplayNSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 680),
+        let window = RemoteSessionNSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 680),
                                            styleMask: Self.windowedStyle, backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = connection.profile.name + " · Bildschirm"
+        window.title = connection.profile.name + " · " + connection.mode.rawValue
         window.minSize = NSSize(width: 560, height: 380)
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 8) {
+        let content = NSHostingView(rootView: VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button { [weak window] in window?.close() } label: { Label("In MacTools anzeigen", systemImage: "arrow.down.right.and.arrow.up.left") }
+                Button { connection.showInMacTools() } label: { Label("In MacTools anzeigen", systemImage: "arrow.down.right.and.arrow.up.left") }
                 Button { [weak self] in
                     if let self { self.setFullScreen(self.windowedFrame == nil) }
                 } label: { Label("Vollbild umschalten", systemImage: "arrow.up.left.and.arrow.down.right") }
@@ -473,6 +562,8 @@ private final class RemoteDisplayNSWindow: NSWindow {
             }
             RemoteConnectionPane(connection: connection, selected: true, inWindow: true, cancel: nil)
         }.padding(10))
+        content.sizingOptions = []
+        window.contentView = content
         window.center()
     }
 
@@ -501,9 +592,25 @@ private final class RemoteDisplayNSWindow: NSWindow {
         window.makeKeyAndOrderFront(nil)
     }
 
+    func returnToMacTools() {
+        returningToMacTools = true
+        window?.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard connection?.terminal?.running == true else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Shell trennen?"
+        alert.informativeText = "Laufende Programme der SSH-Sitzung können beendet werden."
+        alert.addButton(withTitle: "Abbrechen")
+        alert.addButton(withTitle: "Shell trennen")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
-        connection?.dockScreen()
+        connection?.dockSession()
+        if !returningToMacTools { connection?.closeFromWindow() }
     }
 }
 
@@ -534,7 +641,9 @@ private struct RemoteScreenPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            RemoteScreenSurface(screen: screen, detached: detached).clipShape(RoundedRectangle(cornerRadius: 9))
+            let surface = RemoteScreenSurface(screen: screen, detached: detached)
+            if detached { surface }
+            else { surface.clipShape(RoundedRectangle(cornerRadius: 9)) }
             Text(screen.clipboardStatus ?? screen.status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
         }
     }

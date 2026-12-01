@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         CodexPopupController.shared.start()
         do { try toolBridge.start(open: { [weak self] section in self?.presentMainWindow(section: section) }, menuStatus: { [weak self] in self?.menuStatus ?? [:] }, restoreMenu: { [weak self] in self?.configureMenuBar() }) } catch { NSLog("MacTools MCP: %@", error.localizedDescription) }
+        RemoteComputerStore.shared.showRemoteComputer = { [weak self] in self?.presentMainWindow(section: .remoteComputer) }
         bindState()
         registerNotifications()
         wallpaperController.start()
