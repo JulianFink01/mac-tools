@@ -61,10 +61,10 @@ struct SettingsView: View {
             HStack { Text("Werkzeug"); Spacer(); Text("Seitenleiste").frame(width: 100); Text("Menüleiste").frame(width: 100) }.font(.caption).foregroundStyle(.secondary)
             ForEach(ToolNavigation.Section.pinnable) { tool in
                 HStack {
-                    Label(tool.rawValue, systemImage: tool.icon)
+                    Label(tool.title, systemImage: tool.icon)
                     Spacer()
-                    Toggle(tool.rawValue + " in Seitenleiste", isOn: Binding(get: { settings.sidebarTools.contains(tool) }, set: { settings.setSidebarFavorite(tool, enabled: $0) })).labelsHidden().toggleStyle(.switch).controlSize(.small).frame(width: 100)
-                    Toggle(tool.rawValue + " in Menüleiste", isOn: Binding(get: { settings.pinnedTools.contains(tool) }, set: { settings.setPinned(tool, enabled: $0) })).labelsHidden().toggleStyle(.switch).controlSize(.small).frame(width: 100)
+                    Toggle(tool.title + " in Seitenleiste", isOn: Binding(get: { settings.sidebarTools.contains(tool) }, set: { settings.setSidebarFavorite(tool, enabled: $0) })).labelsHidden().toggleStyle(.switch).controlSize(.small).frame(width: 100)
+                    Toggle(tool.title + " in Menüleiste", isOn: Binding(get: { settings.pinnedTools.contains(tool) }, set: { settings.setPinned(tool, enabled: $0) })).labelsHidden().toggleStyle(.switch).controlSize(.small).frame(width: 100)
                 }.padding(.vertical, 8)
                 if tool != ToolNavigation.Section.pinnable.last { Divider() }
             }

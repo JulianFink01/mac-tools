@@ -5,13 +5,13 @@ struct PrivateMCPPage: View {
     let kind: PrivateMCPKind
     var body: some View {
         if let service = PrivateMCPStore.shared.service(kind) {
-            if kind == .infrapilot { InfraPilotPage(service: service) }
+            if kind == .infrapilot { AionCloudPage(service: service) }
             else { PrivateMCPConfigurationView(service: service) }
         }
         else { Text("Diese Integration ist auf diesem Mac nicht freigeschaltet.").foregroundStyle(.secondary) }
     }
 }
-struct InfraPilotPage: View {
+struct AionCloudPage: View {
     @ObservedObject var service: PrivateMCPService
     var terminalStore: InfraTerminalStore = .shared
     @State private var tab = "Übersicht"
@@ -19,7 +19,7 @@ struct InfraPilotPage: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 18) {
                 PrivateMCPHeader(service: service, description: "Cluster-Health und direkte SSH-Verbindung")
-                ToolTabBar(selection: $tab, options: [ToolTab(value: "Übersicht", title: "Übersicht", icon: "chart.bar.xaxis"), ToolTab(value: "Terminal", title: "Terminal", icon: "terminal")], accessibilityName: "InfraPilot")
+                ToolTabBar(selection: $tab, options: [ToolTab(value: "Übersicht", title: "Übersicht", icon: "chart.bar.xaxis"), ToolTab(value: "Terminal", title: "Terminal", icon: "terminal")], accessibilityName: service.kind.title)
             }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 10)
             if tab == "Übersicht" { PrivateMCPConfigurationView(service: service, showsHeader: false) }
             else { InfraTerminalView(store: terminalStore) }
@@ -160,7 +160,7 @@ private struct InfraNamespaceDashboard: View {
                         .frame(height:CGFloat(max(2,values.count))*35).padding(.trailing,45)
                     trend(row)
                 } else {
-                    Text(metric == .network ? "InfraPilot liefert derzeit keine Netzwerk-Messwerte je Namespace. RX/TX sind deshalb nicht verfügbar." : "Für diese Ressource sind keine Messwerte verfügbar.").font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:90,alignment:.leading)
+                    Text(metric == .network ? "AionCloud liefert derzeit keine Netzwerk-Messwerte je Namespace. RX/TX sind deshalb nicht verfügbar." : "Für diese Ressource sind keine Messwerte verfügbar.").font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:90,alignment:.leading)
                 }
             } else { Text("Namespace-Metriken sind noch nicht verfügbar.").foregroundStyle(.secondary) }
         }.padding(22).background(Color.primary.opacity(0.025),in:RoundedRectangle(cornerRadius:18))

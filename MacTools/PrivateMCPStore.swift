@@ -27,7 +27,7 @@ enum PrivateMCPAccess {
 enum PrivateMCPKind: String, CaseIterable, Identifiable, Sendable {
     case infrapilot, alphatrader
     var id: String { rawValue }
-    var title: String { self == .infrapilot ? "InfraPilot" : "AlphaTrader" }
+    var title: String { self == .infrapilot ? "AionCloud" : "AlphaTrader" }
     var icon: String { self == .infrapilot ? "server.rack" : "chart.line.uptrend.xyaxis" }
     var tools: [String] { self == .infrapilot ? ["get_system_health", "get_platform_health", "get_namespace_metrics"] : ["get_operational_health", "get_leadership_status", "get_database_storage", "list_workspaces", "list_shadow_runtimes", "list_portfolio_deployments", "list_paper_runtimes", "resolve_strategy_presentations"] }
     var section: ToolNavigation.Section { self == .infrapilot ? .infrapilot : .alphaTrader }

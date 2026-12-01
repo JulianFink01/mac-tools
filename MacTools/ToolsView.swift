@@ -20,10 +20,10 @@ struct ToolsView: View {
                         VStack(alignment: .leading, spacing: 18) {
                             VStack(alignment: .leading, spacing: 12) {
                                 Image(systemName: tool.icon).font(.system(size: 23)).foregroundStyle(.mint).frame(width: 44, height: 44).background(Color.mint.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(tool.rawValue).font(.system(size: 16, weight: .semibold))
+                                Text(tool.title).font(.system(size: 16, weight: .semibold))
                                 Text(tool.detail).font(.callout).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            .onTapGesture { navigation.section = tool }.accessibilityElement(children: .ignore).accessibilityLabel(tool.rawValue + " öffnen").accessibilityAddTraits(.isButton).accessibilityAction { navigation.section = tool }
+                            .onTapGesture { navigation.section = tool }.accessibilityElement(children: .ignore).accessibilityLabel(tool.title + " öffnen").accessibilityAddTraits(.isButton).accessibilityAction { navigation.section = tool }
 
 
                         }.padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 16)).onDrag { NSItemProvider(object: (ToolDrop.prefix + tool.rawValue) as NSString) }

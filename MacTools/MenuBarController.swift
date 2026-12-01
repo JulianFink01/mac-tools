@@ -176,8 +176,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                         } else { openSection(tool) }
                     }
                     self.toolItems[tool] = item; self.toolActions[tool] = action
-                    item.button?.image = NSImage(systemSymbolName: tool.icon, accessibilityDescription: "MacTools · " + tool.rawValue)
-                    item.button?.image?.isTemplate = true; item.button?.toolTip = "MacTools · " + tool.rawValue
+                    item.button?.image = NSImage(systemSymbolName: tool.icon, accessibilityDescription: "MacTools · " + tool.title)
+                    item.button?.image?.isTemplate = true; item.button?.toolTip = "MacTools · " + tool.title
                     item.button?.target = action; item.button?.action = #selector(PinnedToolAction.invoke)
                     if tool == .codex, let button = item.button {
                         button.image = nil; button.title = ""

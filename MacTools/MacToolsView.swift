@@ -20,6 +20,7 @@ final class ToolNavigation: ObservableObject {
         case settings = "Einstellungen"
         static var pinnable: [Section] { [.codex, .processes, .codexLimit, .mcp, .monitoring, .disk, .containers, .apps, .wallpaper, .windows, .remoteComputer] + (PrivateMCPAccess.enabled ? [.infrapilot, .alphaTrader] : []) }
         var id: String { rawValue }
+        var title: String { self == .infrapilot ? PrivateMCPKind.infrapilot.title : rawValue }
         var icon: String {
             switch self {
             case .tools: return "square.grid.2x2"
@@ -202,7 +203,7 @@ struct MacToolsView: View {
             Image(systemName: section.icon).font(.system(size: 17)).frame(width: 36, height: 36)
                 .foregroundStyle(navigation.section == section ? Color.mint : Color.secondary)
                 .background(navigation.section == section ? Color.mint.opacity(0.1) : .clear).clipShape(RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain).help(section.rawValue).accessibilityLabel(section.rawValue)
+        }.buttonStyle(.plain).help(section.title).accessibilityLabel(section.title)
     }
 
     private func sectionButton(_ section: ToolNavigation.Section) -> some View {
@@ -210,7 +211,7 @@ struct MacToolsView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: section.icon).font(.system(size: 17)).frame(width: 22).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(section.rawValue).font(.subheadline.weight(.semibold))
+                    Text(section.title).font(.subheadline.weight(.semibold))
                     Text(section.detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
