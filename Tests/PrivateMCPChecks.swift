@@ -144,6 +144,10 @@ enum ToolNavigation { enum Section { case infrapilot, alphaTrader } }
   PrivateMCPHTTPFixture.tokenStatus = 400
   await service.refresh()
   precondition(service.showsLogin, "Revoked refresh grant must permit a new login")
+  let rejectedCount = PrivateMCPHTTPFixture.refreshes
+  await service.refresh()
+  await service.refreshDetails()
+  precondition(service.showsLogin && PrivateMCPHTTPFixture.refreshes == rejectedCount)
   PrivateMCPHTTPFixture.tokenStatus = 200
   PrivateMCPHTTPFixture.rejectBearer = true
   var firstURL: URL?

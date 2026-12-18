@@ -39,10 +39,22 @@ import CryptoKit
         try saveSecret(JSONEncoder().encode(credential))
         pendingCredential = nil
     }
+    private var rejectedRefresh: SHA256.Digest?
+
+    /// Stop replaying a rejected grant while allowing a new login or vault update to recover.
     private func refresh(_ credential: Credential) async throws -> String {
         var value = credential
         guard let refresh = value.refreshToken, let url = URL(string: value.tokenEndpoint), url.scheme == "https" else { throw Failure.loginRequired }
-        let response = try await tokenRequest(url, fields: ["grant_type":"refresh_token", "refresh_token":refresh, "client_id":value.clientID, "resource":value.resource])
+        let fingerprint = SHA256.hash(data: Data(refresh.utf8))
+        guard rejectedRefresh != fingerprint else { throw Failure.loginRequired }
+        let response: [String: Any]
+        do {
+            response = try await tokenRequest(url, fields: ["grant_type":"refresh_token", "refresh_token":refresh, "client_id":value.clientID, "resource":value.resource])
+        } catch Failure.loginRequired {
+            rejectedRefresh = fingerprint
+            throw Failure.loginRequired
+        }
+        rejectedRefresh = nil
         guard let token = response["access_token"] as? String else { throw Failure.loginRequired }
         value.accessToken = token; value.refreshToken = response["refresh_token"] as? String ?? refresh
         value.expiresAt = Date().addingTimeInterval(response["expires_in"] as? Double ?? 3600)
