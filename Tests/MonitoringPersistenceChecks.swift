@@ -117,9 +117,16 @@ struct MonitoringPersistenceChecks {
         precondition(shared.codex == 2, "Both chats use the height already allocated to the large limit chart")
         let spacious = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 400, multipleRunningChats: true, eventCount: 3, compactVolume: false, eventTabs: false)
         precondition(spacious.codex == 2 && spacious.events == 3)
-        let tight = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 240, multipleRunningChats: true, eventCount: 3, compactVolume: false, eventTabs: false)
+        let menu = QuickPanelCardLayout.counts(
+            widgets: [.liveFeed, .processes, .codexLimit, .codex, .volume, .cpu, .ram, .gpu, .disk, .pin, .scan],
+            height: 800, multipleRunningChats: true, eventCount: 6, compactVolume: true, eventTabs: false,
+            usagePlacement: "chats", processCount: 64)
+        precondition(menu.events == 2 && menu.processes == 2 && menu.codex == 2, "Keep both quick actions fully visible")
+        let tooShort = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 240, multipleRunningChats: false, eventCount: 3, compactVolume: false, eventTabs: false)
+        precondition(tooShort.events == 1, "Reserve the full pager and row spacing")
+        let tight = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 244, multipleRunningChats: true, eventCount: 3, compactVolume: false, eventTabs: false)
         precondition(tight.codex == 2 && tight.events == 1, "Codex receives the only spare row")
-        let oneRunning = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 240, multipleRunningChats: false, eventCount: 3, compactVolume: false, eventTabs: false)
+        let oneRunning = QuickPanelCardLayout.counts(widgets: [.codex, .liveFeed], height: 244, multipleRunningChats: false, eventCount: 3, compactVolume: false, eventTabs: false)
         precondition(oneRunning.codex == 1 && oneRunning.events == 2)
         let oneDrive = QuickPanelCardLayout.counts(widgets: [.volume, .codex, .liveFeed], height: 430, multipleRunningChats: true, eventCount: 4, compactVolume: true, eventTabs: false, volumeCount: 1)
         let threeDrives = QuickPanelCardLayout.counts(widgets: [.volume, .codex, .liveFeed], height: 430, multipleRunningChats: true, eventCount: 4, compactVolume: true, eventTabs: false, volumeCount: 3)

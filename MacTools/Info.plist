@@ -17,7 +17,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.6</string>
 	<key>CFBundleVersion</key>
-	<string>130</string>
+	<string>134</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MacTools verbindet Home Assistant und Music Assistant in deinem Heimnetz.</string>
 	<key>NSAppTransportSecurity</key>

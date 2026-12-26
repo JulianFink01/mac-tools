@@ -791,9 +791,9 @@ struct QuickPanelView: View {
     }
     private var effectiveLimitPlacement: String { if settings.codexLimitPlacement == "chats" && !visibleWidgets.contains(.codex) || settings.codexLimitPlacement == "metrics" && !visibleWidgets.contains(where: { $0.group == 1 }) { return "separate" }; return settings.codexLimitPlacement }
     private var availableHeight: CGFloat { min(900, max(520, (NSScreen.main?.visibleFrame.height ?? 680) - 40)) }
-    private var panelHeight: CGFloat { startsEditing ? 620 : min(availableHeight, max(340, contentHeight + 94)) }
+    private var panelHeight: CGFloat { startsEditing ? 620 : min(availableHeight, max(340, contentHeight + 100)) }
     private var visibleWidgets: [QuickPanelWidget] { settings.quickPanelWidgets.filter { editingWidgets || ($0 != .codex || !menuChats.isEmpty) && ($0 != .liveFeed || !events.isEmpty) } }
-    private var cardCounts: (codex: Int, events: Int, processes: Int) { editingWidgets ? (1, 1, 1) : QuickPanelCardLayout.counts(widgets: visibleWidgets, height: availableHeight - 94, multipleRunningChats: multipleRunningChats, eventCount: events.count, compactVolume: settings.quickPanelCompactVolume, eventTabs: settings.quickPanelEventTabs, usagePlacement: effectiveLimitPlacement, volumeCount: monitor.reading?.volumes.count ?? 1, processCount: processValues.count) }
+    private var cardCounts: (codex: Int, events: Int, processes: Int) { editingWidgets ? (1, 1, 1) : QuickPanelCardLayout.counts(widgets: visibleWidgets, height: availableHeight - 100, multipleRunningChats: multipleRunningChats, eventCount: events.count, compactVolume: settings.quickPanelCompactVolume, eventTabs: settings.quickPanelEventTabs, usagePlacement: effectiveLimitPlacement, volumeCount: monitor.reading?.volumes.count ?? 1, processCount: processValues.count) }
     @ViewBuilder private func editableWidget(_ widget: QuickPanelWidget) -> some View {
         if editingWidgets {
             VStack(spacing: 5) {
@@ -940,7 +940,7 @@ struct QuickPanelView: View {
         if let volume = monitor.reading?.volumes.first, volume.free < 2_000_000_000 {
             values.append(LiveEvent(id: "disk", priority: 70, title: "Kritisch wenig Speicher", detail: diskBytes(volume.free) + " frei", icon: "externaldrive.badge.exclamationmark", color: .orange, section: .disk))
         }
-        if homeModel.connected, let layout = HomeLayout.configured {
+        if homeModel.connected, let layout = homeModel.layout {
             for id in homeModel.livePlayers(in: layout) {
                 let state = homeModel[id]
                 let place = homeModel.place(id, in: layout)

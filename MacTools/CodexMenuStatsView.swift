@@ -13,7 +13,6 @@ struct CodexMenuStatsView: View {
     @AppStorage("codexUsagePeriod") private var periodRaw = CodexUsagePeriod.week.rawValue
     private var period: CodexUsagePeriod { CodexUsagePeriod(rawValue: periodRaw) ?? .week }
     private var history: [CodexActivityPoint] { store.activityHistory.filter { $0.date > Date().addingTimeInterval(Double(-minutes * 60)) } }
-    private var running: [CodexChat] { store.liveChats.filter { $0.status == "active" } }
     var body: some View {
         ScrollView { VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -27,7 +26,7 @@ struct CodexMenuStatsView: View {
             chatList
             processList
             HStack(alignment: .firstTextBaseline) {
-                Text("\(running.count)").font(.system(size: 38, weight: .semibold, design: .rounded)).monospacedDigit()
+                Text("\(store.runningCount)").font(.system(size: 38, weight: .semibold, design: .rounded)).monospacedDigit()
                 Text("laufende Chats").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Circle().fill(store.connected ? .green : .secondary).frame(width: 7, height: 7).accessibilityLabel(store.connected ? "Verbunden" : "Nicht verbunden")
@@ -48,6 +47,8 @@ struct CodexMenuStatsView: View {
             Text("\(store.liveChats.count) geladene Chats · Subagenten im jeweiligen Chat").font(.system(size: 10)).foregroundStyle(.secondary)
         }.padding(18) }.scrollIndicators(.hidden).frame(width: 390).task {
             store.start()
+            store.retainLiveUpdates()
+            defer { store.releaseLiveUpdates() }
             while !Task.isCancelled {
                 await store.loadLocalStats()
                 await store.loadLocalUsageHistory()

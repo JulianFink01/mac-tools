@@ -147,7 +147,7 @@ enum QuickPanelCardLayout {
         let rows = QuickPanelWidget.rows(widgets, usagePlacement: usagePlacement)
         let base = rows.reduce(CGFloat(0)) { total, row in
             let widget = row[0]
-            let size: CGFloat = row.contains(.codexLimit) && row.contains(.codex) && usagePlacement == "chats" ? 144 : widget.group == 1 ? 82 : widget.group == 2 ? 42 : widget == .codexLimit ? (usagePlacement == "separate" ? 64 : usagePlacement == "metrics" ? 86 : 64) : widget == .volume ? volumeHeight(count: volumeCount, compact: compactVolume) : widget == .liveFeed ? (eventTabs ? 118 : 88) : widget == .processes ? 118 : 64
+            let size: CGFloat = row.contains(.codexLimit) && row.contains(.codex) && usagePlacement == "chats" ? 144 : widget.group == 1 ? 96 : widget.group == 2 ? 42 : widget == .codexLimit ? (usagePlacement == "separate" ? 64 : usagePlacement == "metrics" ? 96 : 64) : widget == .volume ? volumeHeight(count: volumeCount, compact: compactVolume) : widget == .liveFeed ? (eventTabs ? 132 : 96) : widget == .processes ? 120 : 64
             return total + size
         } + CGFloat(max(0, rows.count - 1)) * 10
         var spare = height - base
@@ -156,9 +156,9 @@ enum QuickPanelCardLayout {
             if usagePlacement == "chats", widgets.contains(.codexLimit) { codex = 2 }
             else if spare >= 72 { codex = 2; spare -= 72 }
         }
-        if widgets.contains(.processes), processCount > 1, spare >= 72 { processes = 2; spare -= 72 }
+        if widgets.contains(.processes), processCount > 1, spare >= 70 { processes = 2; spare -= 70 }
         if widgets.contains(.liveFeed) {
-            while events < min(4, eventCount), spare >= 72 { events += 1; spare -= 72 }
+            while events < min(4, eventCount), spare >= 74 { events += 1; spare -= 74 }
         }
         return (codex, events, processes)
     }

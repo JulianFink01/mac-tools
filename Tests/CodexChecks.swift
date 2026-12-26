@@ -75,6 +75,27 @@ struct CodexChecks {
         let statsAfter = try Data(contentsOf: statsURL)
         precondition(statsAfter == statsBefore, "Local usage must never modify the Codex database")
         print("PASS: persisted 64-bit token totals, model distribution, unknown models, numeric DB versions and read-only database access")
+        let historyURL = statsHome.appendingPathComponent("thread_history_1.sqlite")
+        precondition(sqlite3_open(historyURL.path, &statsDB) == SQLITE_OK)
+        let turns = """
+            CREATE TABLE thread_turns(thread_id TEXT, rollout_ordinal INTEGER, status TEXT);
+            INSERT INTO thread_turns VALUES ('live',2,'inProgress'), ('live',1,'completed'),
+                ('done',1,'inProgress'), ('done',2,'completed'), ('old',1,'inProgress'), ('archive',1,'inProgress');
+            """
+        precondition(sqlite3_exec(statsDB, turns, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(statsDB)
+        precondition(sqlite3_open(statsURL.path, &statsDB) == SQLITE_OK)
+        let threads = """
+            ALTER TABLE threads ADD COLUMN id TEXT;
+            ALTER TABLE threads ADD COLUMN archived INTEGER;
+            ALTER TABLE threads ADD COLUMN updated_at INTEGER;
+            INSERT INTO threads(id,archived,updated_at) VALUES ('live',0,unixepoch()), ('done',0,unixepoch()),
+                ('old',0,unixepoch()-3600), ('archive',1,unixepoch());
+            """
+        precondition(sqlite3_exec(statsDB, threads, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(statsDB)
+        precondition(CodexLocalStats.runningIDs(home: statsHome) == ["live"])
+        print("PASS: latest desktop turn only, excluding stale, completed and archived chats")
         var disclosure = CodexActivityExpansionState()
         precondition(!disclosure.group(thread:"one",ids:["a","b"],running:true))
         precondition(!disclosure.detail(thread:"one",id:"a",running:true))

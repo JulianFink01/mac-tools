@@ -16,13 +16,48 @@ struct CodexLocalStats: Equatable {
     var models: [Model]
     var updatedAt: Date
     static var home: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex", isDirectory: true) }
-    static func read(home: URL = home) throws -> Self {
+    static func database(_ prefix: String, home: URL) throws -> URL? {
         let candidates = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil).compactMap { url -> (URL, Int)? in
             let name = url.deletingPathExtension().lastPathComponent
-            guard url.pathExtension == "sqlite", name.hasPrefix("state_"), let version = Int(name.dropFirst(6)) else { return nil }
+            guard url.pathExtension == "sqlite", name.hasPrefix(prefix), let version = Int(name.dropFirst(prefix.count)) else { return nil }
             return (url, version)
         }.sorted { $0.1 > $1.1 }
-        guard let url = candidates.first?.0 else { throw CodexFailure(message: "Keine lokale Codex-Nutzungsdatenbank gefunden.") }
+        return candidates.first?.0
+    }
+
+    // A separate app-server may report desktop threads as notLoaded. Use only
+    // the latest turn per thread, never an older unfinished turn or its text.
+    static func runningIDs(home: URL = home) -> Set<String> {
+        guard let state = try? database("state_", home: home),
+              let history = try? database("thread_history_", home: home) else { return [] }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(state.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return [] }
+        var attach: OpaquePointer?
+        defer { sqlite3_finalize(attach) }
+        guard sqlite3_prepare_v2(db, "ATTACH DATABASE ? AS history", -1, &attach, nil) == SQLITE_OK else { return [] }
+        sqlite3_bind_text(attach, 1, history.absoluteString + "?mode=ro", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        guard sqlite3_step(attach) == SQLITE_DONE else { return [] }
+        // Ignore abandoned sessions after a crash. A long turn can keep
+        // running as long as its thread still receives updates.
+        let sql = """
+            SELECT id FROM threads
+            WHERE archived = 0 AND updated_at >= unixepoch() - 1800
+              AND (SELECT status FROM history.thread_turns WHERE thread_id = threads.id
+                   ORDER BY rollout_ordinal DESC LIMIT 1) = 'inProgress'
+            """
+        var query: OpaquePointer?
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else { return [] }
+        var result = Set<String>()
+        while sqlite3_step(query) == SQLITE_ROW {
+            if let id = sqlite3_column_text(query, 0) { result.insert(String(cString: id)) }
+        }
+        return result
+    }
+
+    static func read(home: URL = home) throws -> Self {
+        guard let url = try database("state_", home: home) else { throw CodexFailure(message: "Keine lokale Codex-Nutzungsdatenbank gefunden.") }
         var db: OpaquePointer?
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
@@ -629,8 +664,18 @@ final class CodexStore: ObservableObject {
     }
     var selectedIsDesktopOwned: Bool { selectedID.map(desktop.hasOwner) ?? false }
     var recentChats: [CodexChat] { let recent = liveChats.filter(\.isRecent); return recent.filter { $0.status == "active" } + recent.filter { $0.status != "active" } }
-    var menuChats: [CodexChat] { CodexChatOrder.menu(liveChats) }
-    var runningCount: Int { liveChats.filter { $0.status == "active" }.count }
+    @Published private var desktopRunningIDs = Set<String>()
+    // Display fallback only. Never infer turn ownership or send permissions from SQLite.
+    private var statusChats: [CodexChat] {
+        liveChats.map { chat in
+            guard chat.status == "notLoaded", desktopRunningIDs.contains(chat.id) else { return chat }
+            var displayed = chat
+            displayed.status = "active"
+            return displayed
+        }
+    }
+    var menuChats: [CodexChat] { CodexChatOrder.menu(statusChats) }
+    var runningCount: Int { statusChats.filter { $0.status == "active" }.count }
     var externalChat: Bool { selectedID.map { !managedThreads.contains($0) } ?? false }
     var canSubmit: Bool { selectedID != nil || canSend }
     var canSend: Bool { connected && !sending }
@@ -787,6 +832,10 @@ final class CodexStore: ObservableObject {
                 found += (result["data"] as? [[String: Any]] ?? []).compactMap(CodexChat.init).filter { $0.parentID == nil }
                 next = result["nextCursor"] as? String
             } while !older && found.count < targetCount && next != nil
+            if enableDesktop && followAllChats {
+                let active = await Task.detached(priority: .utility) { CodexLocalStats.runningIDs() }.value
+                if active != desktopRunningIDs { desktopRunningIDs = active }
+            }
             let runtime = Dictionary(chats.map { ($0.id, ($0.status, $0.flags)) }, uniquingKeysWith: { _, last in last })
             let incoming = found.map { chat -> CodexChat in
                 var chat = chat
@@ -802,6 +851,7 @@ final class CodexStore: ObservableObject {
             let ordered = CodexChatOrder.sorted(merged, previous: stableChatOrder)
             if chats != ordered { chats = ordered }
             listCursor = next
+            recordActivity()
 
             for id in Array(pendingProjects.keys) { await assignPendingProject(id) }
             if enableDesktop, !desktop.connected { try? await desktop.connect(); desktopConnected = desktop.connected }

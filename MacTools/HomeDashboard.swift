@@ -4,19 +4,62 @@ import WebKit
 struct HomeLayout: Decodable {
     struct Room: Decodable {
         let name, player, speaker: String
-        let lights: [[String]]
-        let plugs: [[String]]?
+        var lights: [[String]]
+        var plugs: [[String]]?
+        var devices: [String]?
         let fixed: Bool?
         let door: String?
     }
     let group, weather: String
-    let rooms: [Room]
-    let scenes: [[String]]
-    var players: [String] { rooms.map(\.player) + [group] }
+    var rooms: [Room]
+    var scenes: [[String]]
+    var players: [String] { rooms.map(\.player).filter { !$0.isEmpty } + [group] }
     var ids: [String] {
-        players + [weather] + rooms.compactMap(\.door) + scenes.map { $0[2] }
+        players + [weather] + rooms.compactMap(\.door)
             + rooms.flatMap { ($0.lights + ($0.plugs ?? [])).map { $0[1] } }
     }
+    // Keep curated labels and switch-as-light assignments, but follow HA's current inventory.
+    func resolved(_ states: [String: HomeState]) -> Self {
+        guard !states.isEmpty else { return self }
+        var result = self
+        var presets = [String: (name: String, area: String, light: Bool)]()
+        for i in rooms.indices {
+            let room = rooms[i]
+            for item in room.lights { presets[item[1]] = (item[0], room.name, true) }
+            for item in room.plugs ?? [] { presets[item[1]] = (item[0], room.name, false) }
+            result.rooms[i].lights = []
+            result.rooms[i].plugs = []
+        }
+        let sceneIDs = states.keys.filter { $0.hasPrefix("scene.") || $0.hasPrefix("script.") }
+        let preferred = scenes.map { $0[2] }
+        let orderedScenes = preferred.filter { sceneIDs.contains($0) } + sceneIDs.filter { !preferred.contains($0) }.sorted()
+        result.scenes = orderedScenes.map { id in
+            let name = states[id]?.name ?? id
+            let title = name.hasPrefix("ATLAS ") ? String(name.dropFirst(6)) : name
+            return [title, states[id]?.icon ?? "", id]
+        }
+        let known = Set(ids + sceneIDs)
+        let ordered = rooms.flatMap { ($0.lights + ($0.plugs ?? [])).map { $0[1] } }
+        for id in ordered + states.keys.filter({ !known.contains($0) }).sorted() {
+            guard let state = states[id] else { continue }
+            let preset = presets[id]
+            let area = state.area ?? preset?.area ?? "Ohne Raum"
+            if !result.rooms.contains(where: { $0.name == area }) {
+                result.rooms.append(Room(name: area, player: "", speaker: "", lights: [], plugs: [], fixed: nil, door: nil))
+            }
+            guard let i = result.rooms.firstIndex(where: { $0.name == area }) else { continue }
+            let item = [preset?.name ?? state.name ?? id, id]
+            if preset?.light == true || id.hasPrefix("light.") {
+                result.rooms[i].lights.append(item)
+            } else if id.hasPrefix("switch.") {
+                result.rooms[i].plugs?.append(item)
+            } else {
+                result.rooms[i].devices = (result.rooms[i].devices ?? []) + [id]
+            }
+        }
+        return result
+    }
+
     static let configured: Self? = {
         guard let json = PrivateMCPAccess.configuration["homeLayout"],
             let layout = try? JSONDecoder().decode(Self.self, from: Data(json.utf8)),
@@ -29,6 +72,15 @@ struct HomeLayout: Decodable {
 
 struct HomeState: Decodable, Equatable {
     var state = "unavailable"
+    var name, area, deviceModel, icon: String?
+    var xboxTitle: String? {
+        let model = deviceModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let alias = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard model.localizedCaseInsensitiveContains("Xbox") || alias.localizedCaseInsensitiveContains("Xbox")
+        else { return nil }
+        if alias.localizedCaseInsensitiveContains("Xbox") { return alias }
+        return alias.isEmpty ? model : model + " · " + alias
+    }
     var brightness, volume_level, temperature: Double?
     var supported_features: Int?
     var group_members: [String]?
@@ -56,6 +108,33 @@ final class HomeModel: ObservableObject {
     @Published var searching = false
     @Published var query = ""
     private weak var page: WKWebView?
+    @Published private var savedScenes: [[String]]?
+    var layout: HomeLayout? {
+        guard var layout = HomeLayout.configured?.resolved(states) else { return nil }
+        if let savedScenes { layout.scenes = savedScenes }
+        return layout
+    }
+
+    // Lucy retains empty triggers after deletion. Only the list service knows
+    // which presets still have light values. Keep snapshots inside WebKit.
+    func refreshScenes() async {
+        guard let page, let url = page.url, HomeService.home.matches(url), connected else { return }
+        let script = """
+            const h = document.querySelector('home-assistant')?.hass;
+            if (!h?.services?.lucy_scenes?.list) return null;
+            const result = await h.callWS({type:'call_service', domain:'lucy_scenes',
+                service:'list', service_data:{}, return_response:true});
+            const records = result.response?.scenes;
+            if (!records) return null;
+            return Object.entries(records)
+                .filter(([key, s]) => s.name && Object.keys(s.entities || {}).length)
+                .map(([key, s]) => [s.name, '', 'lucy.' + key]);
+            """
+        let rows = try? await page.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        guard !Task.isCancelled, self.page === page else { return }
+        let next = rows as? [[String]]
+        if savedScenes != next { savedScenes = next }
+    }
     var connected: Bool { !states.isEmpty }
     subscript(_ key: String) -> HomeState { states[key] ?? HomeState() }
 
@@ -70,11 +149,34 @@ final class HomeModel: ObservableObject {
             const h = document.querySelector('home-assistant')?.hass;
             if (!h?.states || h.connected === false) return '{}';
             const data = {};
-            for (const id of ids) {
+            const configured = new Set(ids);
+            const lucy = h.services?.lucy_scenes || h.config?.components?.includes('lucy_scenes') ||
+                Object.values(h.states).some(s => s.attributes.lucy_name);
+            for (const id of Object.keys(h.states)) {
+              const entry = h.entities?.[id];
+              const domain = id.split('.')[0];
+              const attrs = h.states[id].attributes;
+              if (domain === 'scene' || domain === 'script') {
+                if (attrs.restored || (lucy && !attrs.lucy_name)) continue;
+              }
+              if (!configured.has(id)) {
+                if (entry?.hidden || entry?.hidden_by || entry?.entity_category) continue;
+                if (!(domain === 'scene' || id.startsWith('script.atlas_') ||
+                      domain === 'light' || domain === 'media_player' || domain === 'vacuum' ||
+                      (domain === 'switch' && attrs.device_class === 'outlet'))) continue;
+                if (domain === 'media_player' && entry?.platform === 'music_assistant' &&
+                    h.states[id].state === 'unavailable') continue;
+              }
+              const device = h.devices?.[entry?.device_id];
+              const area = h.areas?.[entry?.area_id || device?.area_id]?.name;
+              const deviceModel = entry?.platform === 'xbox' && !device?.model?.toLowerCase().includes('xbox')
+                ? 'Xbox' : device?.model || (entry?.platform === 'apple_tv' &&
+                  h.states['binary_sensor.' + id.split('.')[1] + '_keyboard_focus'] ? 'Apple TV' : undefined);
+              const name = attrs.friendly_name;
               const s = h.states[id];
               if (!s) continue;
               const {group_members,brightness,volume_level,temperature,supported_features,media_title,media_artist,entity_picture} = s.attributes;
-              data[id] = {state:s.state,group_members,brightness,volume_level,temperature,supported_features,media_title,media_artist,entity_picture};
+              data[id] = {state:s.state,name,area,deviceModel,icon:attrs.icon,group_members,brightness,volume_level,temperature,supported_features,media_title,media_artist,entity_picture};
             }
             return JSON.stringify(data);
             """
@@ -88,19 +190,28 @@ final class HomeModel: ObservableObject {
     }
 
     func perform(_ domain: String, _ action: String, _ ids: [String], extra: [String: Any] = [:]) {
-        guard !ids.isEmpty, let page, let url = page.url, HomeService.home.matches(url), connected else { return }
+        guard !ids.isEmpty || (domain == "lucy_scenes" && action == "activate"), let page, let url = page.url, HomeService.home.matches(url), connected else { return }
         error = nil
         Task {
             do {
                 _ = try await page.callAsyncJavaScript(
                     """
                     const h = document.querySelector('home-assistant').hass;
-                    await h.callService(domain, action, {...extra,entity_id:ids});
+                    await h.callService(domain, action, ids.length ? {...extra,entity_id:ids} : extra);
                     return true;
                     """, arguments: ["domain": domain, "action": action, "ids": ids, "extra": extra], in: nil,
                     contentWorld: .page)
                 await refresh(page)
             } catch { self.error = "Aktion fehlgeschlagen. Bitte Verbindung und Gerät prüfen." }
+        }
+    }
+
+    func activateScene(_ scene: [String]) {
+        let id = scene[2]
+        if id.hasPrefix("lucy.") {
+            perform("lucy_scenes", "activate", [], extra: ["name": scene[0]])
+        } else {
+            perform(id.hasPrefix("scene.") ? "scene" : "script", "turn_on", [id])
         }
     }
 
@@ -182,7 +293,7 @@ struct HomeDashboard: View {
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
-                if let layout = HomeLayout.configured {
+                if let layout = model.layout {
                     let player =
                         model.selected ?? layout.players.first { model[$0].state == "playing" } ?? layout.players[0]
                     VStack(alignment: .leading, spacing: 15) {
@@ -219,7 +330,7 @@ struct HomeDashboard: View {
                         let stack =
                             horizontal ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                         stack {
-                            if selection == .home { scenes(layout) }
+                            if selection == .home && !layout.scenes.isEmpty { scenes(layout) }
                             music(layout, player)
                         }
                         if selection == .home {
@@ -251,27 +362,43 @@ struct HomeDashboard: View {
                     }.buttonStyle(.plain).padding(16)
                 }
             }.id(selection)
+            .task(id: selection) {
+                guard selection == .home else { return }
+                while !Task.isCancelled {
+                    await model.refreshScenes()
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                }
+            }
         }.background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func sceneStyle(_ icon: String) -> (symbol: String, color: Color) {
+        switch icon {
+        case "mdi:movie-open": return ("film.fill", .purple)
+        case "mdi:silverware-fork-knife": return ("fork.knife", .orange)
+        case "mdi:weather-night": return ("moon.stars.fill", .blue)
+        default: return ("sparkles", .mint)
+        }
     }
 
     private func scenes(_ layout: HomeLayout) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Szenen").font(.title3.bold())
-            HStack {
-                ForEach(layout.scenes.indices, id: \.self) { i in
-                    let scene = layout.scenes[i]
-                    let color = [Color.purple, .orange, .blue][i % 3]
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
+                ForEach(layout.scenes, id: \.self) { scene in
+                    let style = sceneStyle(scene[1])
+                    let color = style.color
                     Button {
-                        model.perform("script", "turn_on", [scene[2]])
+                        model.activateScene(scene)
                     } label: {
                         VStack(alignment: .leading, spacing: 12) {
-                            Image(systemName: ["film.fill", "fork.knife", "moon.stars.fill"][i % 3]).foregroundStyle(
+                            Image(systemName: style.symbol).foregroundStyle(
                                 color
                             ).font(.title2)
-                            Text(scene[0]).bold().lineLimit(1).minimumScaleFactor(0.8)
+                            Text(scene[0]).bold().lineLimit(2).minimumScaleFactor(0.8)
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background(color.opacity(0.17), in: RoundedRectangle(cornerRadius: 12))
-                    }.disabled(!model[scene[2]].ready)
+                    }.disabled(model.states[scene[2]]?.state == "unavailable")
                 }
             }
         }.homeCard()
@@ -285,12 +412,12 @@ struct HomeDashboard: View {
         let linkedColor = HomeLayout.configured.flatMap { model.speakerGroup(room.player, in: $0)?.color }
         return VStack(spacing: 10) {
             HStack {
-                Image(systemName: icons[index % icons.count]).foregroundStyle(tint).font(.title3)
+                Image(systemName: index < icons.count ? icons[index] : "house.fill").foregroundStyle(tint).font(.title3)
                     .frame(width: 36, height: 36).background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(room.name).font(.headline)
                     HStack(spacing: 4) {
-                        Text(room.lights.isEmpty ? "Audio" : active > 0 ? "\(active) an" : "Licht aus")
+                        Text(room.lights.isEmpty ? "Geräte" : active > 0 ? "\(active) an" : "Licht aus")
                         if let door = room.door, model[door].ready { Text(model[door].on ? "· Tür offen" : "· Tür zu") }
                     }.font(.caption).foregroundStyle(.secondary)
                 }
@@ -326,22 +453,61 @@ struct HomeDashboard: View {
                     }.disabled(!state.ready)
                 }
             }
-            Button {
-                model.selected = room.player
-                selection = .music
-            } label: {
-                HStack {
-                    Image(systemName: audio.state == "playing" ? "waveform" : "hifispeaker.fill")
-                    Text(room.speaker)
-                    if audio.state == "playing", let title = audio.media_title { Text("· " + title).lineLimit(1) }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                }.font(.callout).padding(10).background(
-                    linkedColor?.opacity(0.14) ?? Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10)
-                )
-                .foregroundStyle(linkedColor ?? (audio.state == "playing" ? Color.mint : .primary))
+            ForEach(room.devices ?? [], id: \.self) { id in
+                deviceRow(id, room: room.name)
+            }
+            if !room.player.isEmpty, model.states[room.player] != nil {
+                Button {
+                    model.selected = room.player
+                    selection = .music
+                } label: {
+                    HStack {
+                        Image(systemName: audio.state == "playing" ? "waveform" : "hifispeaker.fill")
+                        Text(room.speaker)
+                        if audio.state == "playing", let title = audio.media_title { Text("· " + title).lineLimit(1) }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.font(.callout).padding(10).background(
+                        linkedColor?.opacity(0.14) ?? Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .foregroundStyle(linkedColor ?? (audio.state == "playing" ? Color.mint : .primary))
+                }
             }
         }.homeCard()
+    }
+
+    private func deviceRow(_ id: String, room: String) -> some View {
+        let state = model[id]
+        let vacuum = id.hasPrefix("vacuum.")
+        let appleTV = state.deviceModel?.localizedCaseInsensitiveContains("Apple TV") == true
+        let xbox = vacuum ? nil : state.xboxTitle
+        let name = appleTV ? "Apple TV" : xbox ?? state.name ?? id
+        let symbol = vacuum ? "fan" : appleTV ? "appletv.fill" : xbox != nil ? "gamecontroller.fill" : "play.rectangle.fill"
+        let status = ["off": "Aus", "on": "Ein", "idle": "Bereit", "playing": "Wiedergabe",
+                      "paused": "Pausiert", "docked": "Ladestation", "cleaning": "Reinigt", "returning": "Rückfahrt"]
+        let off = state.state == "off"
+        let features = state.supported_features ?? 0
+        return HStack {
+            Image(systemName: symbol)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text(state.ready ? (status[state.state] ?? state.state) : "Offline")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !vacuum && state.ready {
+                if !off && features & 16385 != 0 {
+                    HomePlaybackControls(model: model, player: id, tint: .blue, compact: true)
+                }
+                if features & (off ? 128 : 256) != 0 {
+                    Button {
+                        model.perform("media_player", off ? "turn_on" : "turn_off", [id])
+                    } label: {
+                        Image(systemName: "power").frame(width: 28, height: 28)
+                    }.help(name + " in " + room + (off ? " einschalten" : " ausschalten"))
+                }
+            }
+        }.font(.callout).padding(10).background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func music(_ layout: HomeLayout, _ player: String) -> some View {
