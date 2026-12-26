@@ -51,6 +51,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let codexPopover = NSPopover()
     private let processPopover = NSPopover()
     private let remotePopover = NSPopover()
+    private let homePopover = NSPopover()
     private var processRefreshTask: Task<Void, Never>?
     private let usagePopover = NSPopover()
     private var usageLabel: CodexStatusLabel?
@@ -93,6 +94,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 openSettings: { [weak self] in self?.codexPopover.close(); openSettings(.navigation) },
                 openLimits: { [weak self] in self?.codexPopover.close(); openSection(.codexLimit) },
                 newChat: { [weak self] in self?.codexPopover.close(); CodexPopupController.shared.show(chatID: nil) }).frame(width: 390, height: statsHeight))
+        }
+        homePopover.behavior = .transient
+        homePopover.delegate = self
+        let homeHeight = min(780, max(450, (NSScreen.main?.visibleFrame.height ?? 820) - 50))
+        homePopover.contentSize = NSSize(width: 420, height: homeHeight)
+        panelContent[ObjectIdentifier(homePopover)] = {
+            NSHostingController(rootView: HomeMusicView(menu: true).frame(width: 420, height: homeHeight))
         }
         remotePopover.behavior = .transient
         remotePopover.delegate = self
@@ -165,11 +173,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 if enabled.contains(tool), self.toolItems[tool] == nil {
                     let item = NSStatusBar.system.statusItem(withLength: tool == .codex ? 52 : tool == .codexLimit ? 46 : NSStatusItem.squareLength)
                     let action = PinnedToolAction { [weak self] in
-                        if tool == .remoteComputer, let self, let button = self.toolItems[tool]?.button {
-                            if self.remotePopover.isShown { self.remotePopover.close() }
+                        if (tool == .homeMusic || tool == .remoteComputer), let self, let button = self.toolItems[tool]?.button {
+                            let popup = tool == .homeMusic ? self.homePopover : self.remotePopover
+                            if popup.isShown { popup.close() }
                             else {
-                                self.prepareContent(self.remotePopover)
-                                self.remotePopover.showFocused(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                                self.prepareContent(popup)
+                                popup.showFocused(relativeTo: button.bounds, of: button, preferredEdge: .minY)
                             }
                         } else if tool == .codex { self?.toggleCodexStats() } else if tool == .processes { self?.toggleProcessMenu() } else if tool == .codexLimit, let button = self?.toolItems[tool]?.button {
                             if self?.usagePopover.isShown == true { self?.usagePopover.close() } else if let panel = self?.usagePopover { self?.prepareContent(panel); panel.showFocused(relativeTo: button.bounds, of: button, preferredEdge: .minY) }; CodexStore.shared.start()
@@ -201,6 +210,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 } else if !enabled.contains(tool), let item = self.toolItems.removeValue(forKey: tool) {
                     if tool == .codex { self.codexPopover.close(); self.codexLabel = nil }
                     if tool == .remoteComputer { self.remotePopover.close() }
+                    if tool == .homeMusic { self.homePopover.close() }
                     if tool == .processes { self.processPopover.close(); self.processRefreshTask?.cancel(); self.processRefreshTask = nil }
                     if tool == .codexLimit { self.usagePopover.close(); self.usageLabel = nil }
                     self.toolVisibility.removeValue(forKey: tool)?.invalidate()
@@ -259,7 +269,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         folderVisibility.values.forEach { $0.invalidate() }; folderVisibility.removeAll()
         toolVisibility.values.forEach { $0.invalidate() }; toolVisibility.removeAll()
         mainSubscription?.cancel(); folderSubscription?.cancel(); toolSubscription?.cancel(); codexSubscription?.cancel(); usageSubscription?.cancel()
-        popover.close(); codexPopover.close(); processPopover.close(); remotePopover.close(); usagePopover.close()
+        popover.close(); codexPopover.close(); processPopover.close(); remotePopover.close(); homePopover.close(); usagePopover.close()
         processRefreshTask?.cancel(); processRefreshTask = nil
         for item in Array(folderItems.values) + Array(toolItems.values) + Array(chatItems.values) { NSStatusBar.system.removeStatusItem(item) }
         folderItems.removeAll(); toolItems.removeAll(); chatItems.removeAll(); NSStatusBar.system.removeStatusItem(statusItem)
@@ -637,6 +647,7 @@ struct QuickPanelView: View {
     @ObservedObject private var window = WindowPinController.shared
     @ObservedObject private var warnings = AutomaticScans.shared
     @ObservedObject private var audio = NowPlayingStore.shared
+    @ObservedObject private var homeModel = HomeSession.menu.model
     @ObservedObject private var containers = ContainerStore.shared
     @ObservedObject private var codex = CodexStore.shared
     @ObservedObject private var userProcesses = UserProcessStore.shared
@@ -648,6 +659,8 @@ struct QuickPanelView: View {
     let randomWallpaper: () -> Void
     var closePanel: (() -> Void)? = nil
     var startsEditing = false
+    @State private var homePage: HomeService?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editingWidgets = false
     @State private var draggedWidget: QuickPanelWidget?
     @State private var selectedMetric: MonitorMetric?
@@ -666,6 +679,33 @@ struct QuickPanelView: View {
     @AppStorage("dismissedQuickScanAt") private var dismissedQuickScanAt = 0.0
     private var points: [MonitorPoint] { Array(monitor.history.suffix(60)) }
     var body: some View {
+        overview
+            .opacity(homePage == nil ? 1 : 0)
+            .allowsHitTesting(homePage == nil)
+            .accessibilityHidden(homePage != nil)
+            .overlay {
+                if let homePage {
+                    HomeMusicView(menu: true, initial: homePage) { self.homePage = nil }
+                        .frame(width: 420, height: panelHeight)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .clipped()
+            .task(id: refreshHomeEvents) {
+                guard refreshHomeEvents else { return }
+                let page = HomeSession.menu.page(for: .home)
+                while !Task.isCancelled {
+                    await homeModel.refresh(page)
+                    try? await Task.sleep(nanoseconds: homeModel.connected ? 1_500_000_000 : 700_000_000)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: homePage)
+    }
+    private var refreshHomeEvents: Bool {
+        HomeService.available && settings.quickPanelWidgets.contains(.liveFeed) && homePage == nil && !startsEditing
+    }
+    private var overview: some View {
         VStack(spacing: 10) {
             HStack {
                 if !editingWidgets && !startsEditing {
@@ -717,6 +757,10 @@ struct QuickPanelView: View {
                     Label((security.currentFindings?.threatCount ?? 0) > 0 ? "Funde prüfen" : security.criticalMessages(root: disk.root).isEmpty ? "Disk & Sicherheit" : "\(security.criticalMessages(root: disk.root).count) Warnungen", systemImage: "shield")
                 }.buttonStyle(.plain).font(.caption)
                 Spacer()
+                if HomeService.available {
+                    HomeShortcuts { homePage = $0 }
+                    Spacer()
+                }
                 Button { randomWallpaper() } label: { Image(systemName: "shuffle").font(.caption) }.buttonStyle(.plain).disabled(library.videos.isEmpty).help("Video wechseln").accessibilityLabel("Video wechseln")
                 Button { openSettings(.general) } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Einstellungen")
                 Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.buttonStyle(.plain).help("MacTools beenden")
@@ -877,6 +921,8 @@ struct QuickPanelView: View {
         var fraction: Double? = nil
         var applicationURL: URL? = nil
         var track: PlayingAudio? = nil
+        var homePlayer: String? = nil
+        var isMusic: Bool { track != nil || homePlayer != nil }
         var container: RunningContainer? = nil
         var healthMetrics: [PrivateMCPMetric] = []
     }
@@ -894,6 +940,19 @@ struct QuickPanelView: View {
         if let volume = monitor.reading?.volumes.first, volume.free < 2_000_000_000 {
             values.append(LiveEvent(id: "disk", priority: 70, title: "Kritisch wenig Speicher", detail: diskBytes(volume.free) + " frei", icon: "externaldrive.badge.exclamationmark", color: .orange, section: .disk))
         }
+        if homeModel.connected, let layout = HomeLayout.configured {
+            for id in homeModel.livePlayers(in: layout) {
+                let state = homeModel[id]
+                let place = homeModel.place(id, in: layout)
+                let detail = [state.media_artist, place].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                values.append(LiveEvent(id: "music-assistant-" + id, priority: state.state == "playing" ? 85 : 62,
+                    title: state.media_title ?? "Music Assistant", detail: detail, icon: "music.note",
+                    color: homeModel.speakerGroup(id, in: layout)?.color ?? .mint, section: .homeMusic, homePlayer: id))
+            }
+            let temperature = homeModel[layout.weather].temperature.map { " · \(Int($0.rounded())) °C" } ?? ""
+            values.append(LiveEvent(id: "home-assistant", priority: 75, title: "Zuhause" + temperature,
+                detail: homeModel.apartmentSummary(layout), icon: "house.fill", color: .orange, section: .homeMusic))
+        }
         for item in audio.playing {
             values.append(LiveEvent(id: "audio-" + item.id, priority: 60, title: item.headline, detail: item.detail, icon: "music.note", color: .green, section: .monitoring, applicationURL: item.applicationURL, track: item))
         }
@@ -910,7 +969,7 @@ struct QuickPanelView: View {
     private var liveEvents: some View {
         let matching = events.filter { event in
             guard settings.quickPanelEventTabs else { return true }
-            switch eventTab { case "Musik": return event.track != nil; case "Container": return event.container != nil; case "System": return event.track == nil && event.container == nil; default: return true }
+            switch eventTab { case "Musik": return event.isMusic; case "Container": return event.container != nil; case "System": return !event.isMusic && event.container == nil; default: return true }
         }
         let empty = LiveEvent(id: "empty-" + eventTab, priority: 0, title: eventTab == "Musik" ? "Keine Musikwiedergabe" : eventTab == "Container" ? "Keine laufenden Container" : "Keine aktuellen Ereignisse", detail: "Die Ansicht aktualisiert sich automatisch", icon: eventTab == "Musik" ? "music.note" : eventTab == "Container" ? "shippingbox" : "checkmark.circle", color: .secondary, section: eventTab == "Container" ? .containers : .monitoring)
         let values = matching.isEmpty ? [empty] : matching
@@ -939,11 +998,16 @@ struct QuickPanelView: View {
             }
             ForEach(Array(shown.enumerated()), id: \.element.id) { offset, event in
             HStack(spacing: 10) {
-                if let url = event.applicationURL {
+                if let player = event.homePlayer {
+                    HomeCover(audio: homeModel[player], tint: event.color, size: 38)
+                } else if let url = event.applicationURL {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 24, height: 24)
                 } else { Image(systemName: event.icon).foregroundStyle(event.color).font(.title3) }
                 Button {
-                    if let url = event.applicationURL { NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) }
+                    if event.section == .homeMusic {
+                        if let player = event.homePlayer { homeModel.selected = player }
+                        homePage = event.homePlayer == nil ? .home : .music
+                    } else if let url = event.applicationURL { NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) }
                     else { openSection(event.section) }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -958,7 +1022,9 @@ struct QuickPanelView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)
                 VStack(spacing: 2) {
-                    if let track = event.track, track.canControl {
+                    if let player = event.homePlayer {
+                        HomePlaybackControls(model: homeModel, player: player, tint: event.color, compact: true)
+                    } else if let track = event.track, track.canControl {
                         HStack(spacing: 10) {
                             playbackButton("backward.end.fill", label: "Vorheriger Titel", command: .previous, track: track)
                             playbackButton(track.isPlaying ? "pause.fill" : "play.fill", label: track.isPlaying ? "Pausieren" : "Wiedergabe", command: .playPause, track: track)
@@ -979,18 +1045,21 @@ struct QuickPanelView: View {
                 HStack {
                     Text("Live-Ereignisse").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
-                    CompactCardPager(index: page, count: pages, item: "Live-Ereignisse · Seite", previous: { selectedEvent = max(0, page - 1); selectedEventID = eventPages[selectedEvent].first }, next: { selectedEvent = min(pages - 1, page + 1); selectedEventID = eventPages[selectedEvent].first })
+                    CompactCardPager(index: page, count: pages, item: "Live-Ereignisse · Seite", previous: { selectedEvent = max(0, page - 1); selectedEventID = selectedEvent == 0 ? nil : eventPages[selectedEvent].first }, next: { selectedEvent = min(pages - 1, page + 1); selectedEventID = selectedEvent == 0 ? nil : eventPages[selectedEvent].first })
                 }.padding(.horizontal, 6).frame(height: 22)
             }
         }.frame(height: reservedHeight, alignment: .top).onHover { interactingWithEvents = $0 }
         .task { while !Task.isCancelled { do { try await Task.sleep(nanoseconds: 90_000_000_000) } catch { return }; if !interactingWithEvents && !editingWidgets { featuredHealth.toggle() } } }
         .contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 24).onEnded { value in
             guard abs(value.translation.width) > abs(value.translation.height) else { return }
-            selectedEvent = min(pages - 1, max(0, page + (value.translation.width < 0 ? 1 : -1))); selectedEventID = eventPages[selectedEvent].first
-        }).onAppear { selectedEventID = eventPages[page].first }
-        .onChange(of: values.map(\.id)) { ids in
+            selectedEvent = min(pages - 1, max(0, page + (value.translation.width < 0 ? 1 : -1))); selectedEventID = selectedEvent == 0 ? nil : eventPages[selectedEvent].first
+        })
+        .onChange(of: values.map(\.id)) { _ in
+            // Keep the first page live as asynchronous sources arrive. Only
+            // retain an event anchor after explicit paging.
+            guard selectedEventID != nil else { return }
             selectedEvent = selectedEventID.flatMap { id in eventPages.firstIndex { $0.contains(id) } } ?? min(selectedEvent, pages - 1)
-            selectedEventID = eventPages[selectedEvent].first
+            selectedEventID = selectedEvent == 0 ? nil : eventPages[selectedEvent].first
         }
     }
 

@@ -7,6 +7,7 @@ final class ToolNavigation: ObservableObject {
         case containers = "Container"
         case mcp = "MacTools MCP"
         case infrapilot = "InfraPilot"
+        case homeMusic = "Home & Musik"
         case remoteComputer = "Remote-Computer"
         case alphaTrader = "AlphaTrader"
         case codexLimit = "Codex-Limit"
@@ -18,7 +19,7 @@ final class ToolNavigation: ObservableObject {
         case windows = "Fenster vorn halten"
         case codex = "Codex-Chats"
         case settings = "Einstellungen"
-        static var pinnable: [Section] { [.codex, .processes, .codexLimit, .mcp, .monitoring, .disk, .containers, .apps, .wallpaper, .windows, .remoteComputer] + (PrivateMCPAccess.enabled ? [.infrapilot, .alphaTrader] : []) }
+        static var pinnable: [Section] { [.codex, .processes, .codexLimit, .mcp, .monitoring, .disk, .containers, .apps, .wallpaper, .windows, .remoteComputer] + (HomeService.available ? [.homeMusic] : []) + (PrivateMCPAccess.enabled ? [.infrapilot, .alphaTrader] : []) }
         var id: String { rawValue }
         var title: String { self == .infrapilot ? PrivateMCPKind.infrapilot.title : rawValue }
         var icon: String {
@@ -27,6 +28,7 @@ final class ToolNavigation: ObservableObject {
             case .containers: return "shippingbox"
             case .mcp: return "point.3.connected.trianglepath.dotted"
             case .infrapilot: return "server.rack"
+            case .homeMusic: return "house.fill"
             case .remoteComputer: return "desktopcomputer"
             case .alphaTrader: return "chart.line.uptrend.xyaxis"
             case .codexLimit: return "gauge.with.dots.needle.33percent"
@@ -46,6 +48,7 @@ final class ToolNavigation: ObservableObject {
             case .containers: return "Docker & Podman"
             case .mcp: return "Lokale Werkzeuge für Codex"
             case .infrapilot: return "Cluster-Health · privater MCP"
+            case .homeMusic: return "Räume, Szenen & Wiedergabe"
             case .remoteComputer: return "SSH-Shell und Bildschirmzugriff"
             case .alphaTrader: return "Trader-Health · privater MCP"
             case .codexLimit: return "Kontingent & Rücksetzzeiten"
@@ -157,6 +160,7 @@ struct MacToolsView: View {
                 case .containers: ContainersView()
                 case .mcp: MCPPageView()
                 case .infrapilot: PrivateMCPPage(kind: .infrapilot)
+                case .homeMusic: HomeMusicView()
                 case .remoteComputer: RemoteComputerView()
                 case .alphaTrader: PrivateMCPPage(kind: .alphatrader)
                 case .codexLimit: CodexUsageView()
